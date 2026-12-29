@@ -1,6 +1,6 @@
 ================================================================================
 Chrome Web Store — OrgKit listing copy (paste into Developer Dashboard)
-Version covered: 1.12.1
+Version covered: 1.13.0
 ================================================================================
 
 LANGUAGE
@@ -32,7 +32,9 @@ What you use
 • Compare — UAT vs Prod (objects, permissions, live flow versions) or any two flow versions
 • Apex — anonymous Apex and debug output
 
-Home shows those four tools first. Recent work and a scratch pad stay folded underneath. Extra paste tools live under More.
+Home shows those four tools first. Recent work and a scratch pad stay folded underneath. More has CSV import, a REST explorer, and paste tools.
+
+Production is marked in red, and OrgKit asks before it writes data or runs Apex there.
 
 How authentication works
 OrgKit does not ask you to type a password into the extension. It uses the Salesforce session cookie from a Salesforce tab you already logged into in Chrome, only to call Salesforce APIs for actions you start. The session stays in your browser. This is the same session model used by tools such as Salesforce Inspector Reloaded.

@@ -2,6 +2,12 @@
   if (window.__ORGKIT_CONTENT__) return;
   window.__ORGKIT_CONTENT__ = true;
 
+  // Trailhead, Help, and the login page match the manifest too, but they are not orgs.
+  // Same pattern as ORG_HOST_RE in lib/salesforce.js (content scripts can't import it).
+  const ORG_HOST_RE =
+    /(\.my\.salesforce|\.lightning\.force|\.salesforce-setup|\.visual\.force|\.vf\.force|\.cloudforce|\.visualforce)\.com$|^[a-z]{2,4}\d+[a-z]?\.salesforce\.com$/i;
+  if (!ORG_HOST_RE.test(location.hostname)) return;
+
   const PREFIXES = {
     "001": "Account",
     "003": "Contact",

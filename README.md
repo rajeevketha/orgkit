@@ -4,7 +4,7 @@ Chrome extension for Salesforce developers. Work in the org **already open in Ch
 
 ## Version
 
-**1.12.1**
+**1.13.0**
 
 ## Daily work
 
@@ -17,7 +17,7 @@ Home highlights those four tools. Recent work and a scratch pad stay folded unde
 
 ## Also included (More)
 
-Inactive flow versions, package.xml, permissions, metadata jump, record/ID tools, and heuristic scans (flow/governor/error/log/formula/Apex). Those stay available; they are not the home screen.
+CSV import (insert, update, upsert), a REST explorer, inactive flow versions, package.xml, permissions, metadata jump, record/ID tools, and heuristic scans (flow/governor/error/log/formula/Apex). Those stay available; they are not the home screen.
 
 ## Install (unpacked)
 
@@ -30,6 +30,7 @@ Inactive flow versions, package.xml, permissions, metadata jump, record/ID tools
 
 - Uses the Salesforce session already in the browser
 - Never stores `sid`
+- Production is marked in red, and OrgKit asks before it writes data or runs Apex there
 - Policy: https://rajeevketha.github.io/orgkit/privacy.html
 
 ## Chrome Web Store pack

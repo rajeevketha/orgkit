@@ -7,10 +7,14 @@ const SF_HOST_RE =
 const POD_LIGHTNING_RE = /^(cs|gs|na|eu|ap|um)\d+\.lightning\.force\.com$/i;
 const POD_SALESFORCE_RE = /^(cs|gs|na|eu|ap|um)\d+\.salesforce\.com$/i;
 
+/** Hosts that belong to an org. Trailhead, Help, and the login page are Salesforce sites, not orgs. Keep in step with content.js. */
+export const ORG_HOST_RE =
+  /(\.my\.salesforce|\.lightning\.force|\.salesforce-setup|\.visual\.force|\.vf\.force|\.cloudforce|\.visualforce)\.com$|^[a-z]{2,4}\d+[a-z]?\.salesforce\.com$/i;
+
 export function isSalesforceUrl(url) {
   try {
     const u = new URL(url);
-    return /\.(salesforce|force|cloudforce|salesforce-setup|visualforce)\.com$/i.test(u.hostname);
+    return ORG_HOST_RE.test(u.hostname);
   } catch {
     return false;
   }
@@ -284,7 +288,31 @@ export function buildSetupUrl(org, lightningPath, classicPath) {
   return `${org.apiBase || org.origin}${classicPath || lightningPath}`;
 }
 
-export const DEFAULT_API_VERSION = "59.0";
+export const DEFAULT_API_VERSION = "67.0";
+export const NEWEST_API_VERSION = 68;
+export const OLDEST_API_VERSION = 50;
+
+export function builtInApiVersions() {
+  const out = [];
+  for (let v = NEWEST_API_VERSION; v >= OLDEST_API_VERSION; v -= 1) out.push(`${v}.0`);
+  return out;
+}
+
+/** Versions the org says it supports, newest first. Falls back to the built-in list. */
+export function apiVersionsFromOrg(rows) {
+  const versions = (Array.isArray(rows) ? rows : [])
+    .map((r) => String(r?.version || ""))
+    .filter((v) => /^\d+\.0$/.test(v) && Number(v) >= OLDEST_API_VERSION)
+    .sort((a, b) => Number(b) - Number(a));
+  return versions.length ? versions : builtInApiVersions();
+}
+
+/** Older OrgKit builds saved their own default (59.0) as if the person had picked it. */
+export function migrateApiVersion(saved, previousVersion) {
+  const [major, minor] = String(previousVersion || "").split(".").map(Number);
+  const before113 = major < 1 || (major === 1 && minor < 13);
+  return saved === "59.0" && before113 ? DEFAULT_API_VERSION : saved;
+}
 
 export function restUrl(apiBase, path, apiVersion = DEFAULT_API_VERSION) {
   const p = path.startsWith("/") ? path : `/${path}`;

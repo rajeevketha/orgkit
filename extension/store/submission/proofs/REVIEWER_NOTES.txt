@@ -1,5 +1,5 @@
 ================================================================================
-Notes for Chrome Web Store reviewers — OrgKit 1.12.1
+Notes for Chrome Web Store reviewers — OrgKit 1.13.0
 ================================================================================
 
 Single purpose

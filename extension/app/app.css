@@ -11,7 +11,7 @@
   --accent: #58a6ff;
   --accent-hover: #79c0ff;
   --accent-soft: rgba(88, 166, 255, 0.14);
-  --prod: #3fb950;
+  --prod: #ff7b72;
   --sandbox: #d29922;
   --danger: #f85149;
   --warn: #d29922;
@@ -383,7 +383,7 @@ button.brand-home {
   background: var(--surface-2);
   color: var(--muted);
 }
-.pill.prod { background: rgba(63, 185, 80, 0.16); color: var(--prod); }
+.pill.prod { background: rgba(248, 81, 73, 0.2); color: var(--prod); }
 .pill.sandbox { background: rgba(210, 153, 34, 0.16); color: var(--sandbox); }
 .pill.deved { background: var(--accent-soft); color: var(--accent); }
 
@@ -2521,3 +2521,16 @@ html.shell-wide .compare-results {
 }
 .flow-version-el code { font-size: 11.5px; }
 .flow-version-hint { color: var(--muted); font-size: 11.5px; }
+
+/* CSV import + REST explorer */
+.import-map { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+.import-map th, .import-map td { padding: 6px 8px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: middle; }
+.import-map td:nth-child(2) { color: var(--muted); max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.import-map-wrap { max-height: 340px; overflow: auto; margin-top: 8px; border: 1px solid var(--border); border-radius: var(--radius); }
+.import-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 8px; }
+.import-target { margin: 10px 0 4px; font-weight: 650; }
+.import-check { display: flex; gap: 8px; align-items: center; margin-top: 8px; }
+.import-problems { margin: 8px 0 0; padding-left: 18px; color: var(--warn); }
+.rest-bar { display: grid; grid-template-columns: 110px 1fr auto; gap: 6px; }
+.rest-out { max-height: 55vh; }
+@media (max-width: 560px) { .rest-bar { grid-template-columns: 1fr; } }

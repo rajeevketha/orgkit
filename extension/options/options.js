@@ -1,14 +1,14 @@
-import { DEFAULT_API_VERSION } from "../lib/salesforce.js";
+import { DEFAULT_API_VERSION, builtInApiVersions } from "../lib/salesforce.js";
 
 const $ = (s) => document.querySelector(s);
 const status = $("#status");
 
 async function init() {
   const select = $("#apiVersion");
-  for (let v = 62; v >= 50; v -= 1) {
+  for (const v of builtInApiVersions()) {
     const opt = document.createElement("option");
-    opt.value = `${v}.0`;
-    opt.textContent = `v${v}.0`;
+    opt.value = v;
+    opt.textContent = `v${v}`;
     select.appendChild(opt);
   }
 

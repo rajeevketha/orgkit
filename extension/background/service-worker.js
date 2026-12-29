@@ -7,8 +7,11 @@ import {
   toSalesforceLightningHost,
   apiBaseCandidatesForCookieHost,
   sameOrgAffinity,
+  migrateApiVersion,
   DEFAULT_API_VERSION
 } from "../lib/salesforce.js";
+import { REST_METHODS, resolveRestUrl, assertRestBody } from "../lib/rest-request.js";
+import { IMPORT_BATCH } from "../lib/data-import.js";
 import { METADATA_SEARCH_TYPES } from "../lib/metadata-open.js";
 import { PACKAGE_TYPES } from "../lib/package-xml.js";
 import {
@@ -69,6 +72,9 @@ chrome.runtime.onInstalled.addListener((details) => {
         data.showToolbar = true;
         data.launcherMinimized = true;
       }
+      if (details.reason === "update") {
+        data.apiVersion = migrateApiVersion(data.apiVersion, details.previousVersion);
+      }
       chrome.storage.sync.set(data);
     }
   );
@@ -86,6 +92,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     getOrgSession: () => getOrgSession(message.tabUrl || sender.tab?.url),
     runSoql: () => runSoql(message.tabUrl, message.query, message.apiVersion),
     toolingQuery: () => toolingQuery(message.tabUrl, message.query, message.apiVersion),
+    queryMore: () => queryMore(message.tabUrl, message.nextRecordsUrl),
+    listApiVersions: () => listApiVersions(message.tabUrl),
+    importBatch: () => importBatch(message.tabUrl, message),
+    restRequest: () => restRequest(message.tabUrl, message),
     restGet: () => restGet(message.tabUrl, message.path, message.apiVersion),
     describeGlobal: () => describeGlobal(message.tabUrl, message.apiVersion, message.tooling),
     describeSObject: () =>
@@ -1615,6 +1625,67 @@ async function toolingQuery(tabUrl, query, apiVersion = DEFAULT_API_VERSION) {
   await ensureHostFetchAllowed(session.apiBase);
   const url = restUrl(session.apiBase, `/tooling/query?q=${encodeURIComponent(query.trim())}`, apiVersion);
   return sfFetchUrl(url, session.sid);
+}
+
+/** Next page of a query. Salesforce hands out the path, so only accept that shape. */
+async function queryMore(tabUrl, nextRecordsUrl) {
+  const path = String(nextRecordsUrl || "");
+  if (!/^\/services\/data\/v\d+\.\d+\/(tooling\/)?query\/[A-Za-z0-9-]+$/.test(path)) {
+    throw new Error("Unexpected next-page address. Run the query again.");
+  }
+  const { session } = await requireSession(tabUrl);
+  await ensureHostFetchAllowed(session.apiBase);
+  return sfFetchUrl(`${session.apiBase}${path}`, session.sid);
+}
+
+async function listApiVersions(tabUrl) {
+  const { session } = await requireSession(tabUrl);
+  return sfFetchUrl(`${session.apiBase}/services/data/`, session.sid);
+}
+
+/** One sObject Collections call. Rows succeed or fail on their own (allOrNone is off). */
+async function importBatch(tabUrl, { sobject, operation, externalId, records, apiVersion = DEFAULT_API_VERSION }) {
+  const type = assertSObjectName(sobject);
+  if (!Array.isArray(records) || !records.length || records.length > IMPORT_BATCH) {
+    throw new Error(`Send between 1 and ${IMPORT_BATCH} records at a time.`);
+  }
+  if (!["insert", "update", "upsert"].includes(operation)) throw new Error("Unknown import operation.");
+  const { session } = await requireSession(tabUrl);
+  await ensureHostFetchAllowed(session.apiBase);
+  const path = operation === "upsert"
+    ? `/composite/sobjects/${type}/${assertSObjectName(externalId)}`
+    : "/composite/sobjects";
+  return sfFetchUrl(restUrl(session.apiBase, path, apiVersion), session.sid, {
+    method: operation === "insert" ? "POST" : "PATCH",
+    body: { allOrNone: false, records: records.map((r) => ({ ...r, attributes: { type } })) }
+  });
+}
+
+/** REST explorer: returns the status and body as they are, including Salesforce errors. */
+async function restRequest(tabUrl, { method, path, body }) {
+  if (!REST_METHODS.includes(method)) throw new Error("Unknown method.");
+  const { session } = await requireSession(tabUrl);
+  await ensureHostFetchAllowed(session.apiBase);
+  const url = resolveRestUrl(session.apiBase, path);
+  const payload = assertRestBody(method, body);
+  const started = Date.now();
+  let res;
+  try {
+    res = await fetch(url, {
+      method,
+      headers: {
+        Authorization: `Bearer ${session.sid}`,
+        Accept: "application/json",
+        ...(payload ? { "Content-Type": "application/json" } : {})
+      },
+      body: payload || undefined,
+      credentials: "omit",
+      redirect: "error"
+    });
+  } catch (e) {
+    throw new Error(networkBlockedMessage(url, e));
+  }
+  return { status: res.status, ok: res.ok, text: await res.text(), ms: Date.now() - started };
 }
 
 async function restGet(tabUrl, path, apiVersion = DEFAULT_API_VERSION) {
