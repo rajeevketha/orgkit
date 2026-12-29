@@ -202,7 +202,9 @@ export async function generateSoql(
 }
 
 /** Exported for tests / UI previews. */
-export function resolveObject(text, sobjects = [], apiMode = "rest") {
+export function resolveObject(request, sobjects = [], apiMode = "rest") {
+  // In "Accounts with no opportunities" the query is about accounts.
+  const text = String(request || "").replace(/\b(?:with\s+no|without(?:\s+an?|\s+any)?|(?:have|has|having)\s+no)\s+\w+/gi, " ");
   const lower = String(text || "").toLowerCase();
   const mode = apiMode === "tooling" ? "tooling" : "rest";
 
@@ -238,9 +240,12 @@ export function resolveObject(text, sobjects = [], apiMode = "rest") {
 
   // Standard-mode aliases (longest keys first)
   if (mode === "rest") {
-    const aliasKeys = Object.keys(OBJECT_ALIASES).sort((a, b) => b.length - a.length);
-    for (const alias of aliasKeys) {
-      if (!new RegExp(`\\b${alias.replace(/\s+/g, "\\s+")}\\b`, "i").test(lower)) continue;
+    // The object named first is the one being asked for.
+    const mentioned = Object.keys(OBJECT_ALIASES)
+      .map((alias) => ({ alias, at: lower.search(new RegExp(`\\b${alias.replace(/\s+/g, "\\s+")}\\b`)) }))
+      .filter((m) => m.at >= 0)
+      .sort((a, b) => a.at - b.at || b.alias.length - a.alias.length);
+    for (const { alias } of mentioned) {
       if ((alias === "product" || alias === "products") && hasProductQualifier(lower)) {
         if (orgHit) return orgHit;
         continue;
@@ -460,6 +465,32 @@ function ruleBasedSoql(text, sobjects = [], resolved = null, apiMode = "rest") {
   }
 
   const wheres = [];
+  // What each rule used up. Anything meaningful that is left over is reported, never dropped silently.
+  let rest = ` ${lower} `;
+  const take = (re) => {
+    const m = rest.match(re);
+    if (m) rest = rest.replace(m[0], " ");
+    return m;
+  };
+  if (mode === "rest") {
+    const child = take(/\b(?:with\s+no|without(?:\s+any)?|(?:that\s+)?(?:have|has|having)\s+no)\s+(contacts?|opportunit(?:y|ies)|cases?)\b/);
+    if (child && objectName === "Account") {
+      const childObject = OBJECT_ALIASES[child[1]];
+      wheres.push(`Id NOT IN (SELECT AccountId FROM ${childObject} WHERE AccountId != null)`);
+    } else if (child) rest += child[0];
+    const blank = take(/\b(?:with\s+no|without(?:\s+an?|\s+any)?|(?:that\s+)?(?:have|has|having)\s+no|missing)\s+(email|phone)s?\b/);
+    if (blank && ["Contact", "Lead", "User"].includes(objectName)) {
+      wheres.push(`${blank[1] === "email" ? "Email" : "Phone"} = null`);
+    } else if (blank) rest += blank[0];
+    if (["Case", "Task"].includes(objectName)) {
+      const priority = take(/\b(high|medium|low)[\s-]+priority\b|\bpriority\s+(?:is\s+|=\s*|of\s+)?(high|medium|low)\b/);
+      if (priority) {
+        const value = priority[1] || priority[2];
+        const word = objectName === "Task" && value === "medium" ? "Normal" : value[0].toUpperCase() + value.slice(1);
+        wheres.push(`Priority = '${word}'`);
+      }
+    }
+  }
 
   const named = text.match(/(?:named|name(?:\s+is|\s+equals)?|called)\s+["']?([^"'\n,]+?)["']?(?:\s|$)/i);
   if (named) {
@@ -474,8 +505,9 @@ function ruleBasedSoql(text, sobjects = [], resolved = null, apiMode = "rest") {
   if (/\binactive\b/.test(lower) && objectName === "User") wheres.push("IsActive = false");
   if (/\bactive\b/.test(lower) && objectName === "Flow") wheres.push("Status = 'Active'");
   if (/\b(draft|inactive)\b/.test(lower) && objectName === "Flow") wheres.push("Status = 'Draft'");
-  if (/\bclosed\b/.test(lower) && objectName === "Case") wheres.push("IsClosed = true");
-  if (/\bopen\b/.test(lower) && objectName === "Case") wheres.push("IsClosed = false");
+  const canClose = ["Case", "Opportunity", "Task"].includes(objectName);
+  if (/\bclosed\b/.test(lower) && canClose) wheres.push("IsClosed = true");
+  if (/\bopen\b/.test(lower) && canClose) wheres.push("IsClosed = false");
   if (/\bwon\b/.test(lower) && objectName === "Opportunity") wheres.push("IsWon = true");
   if (/\blast\s+week\b/.test(lower)) wheres.push("CreatedDate = LAST_WEEK");
   if (/\bthis\s+week\b/.test(lower)) wheres.push("CreatedDate = THIS_WEEK");
@@ -486,10 +518,24 @@ function ruleBasedSoql(text, sobjects = [], resolved = null, apiMode = "rest") {
     wheres.push(`CreatedDate = LAST_N_DAYS:${n ? n[1] : 7}`);
   }
 
-  const industry = lower.match(/industry\s+(?:is\s+|=\s*)?([a-z0-9 &/-]+)/i);
+  const industry = text.match(
+    /industry\s+(?:is\s+|=\s*)?["']?([a-z0-9][a-z0-9 &/-]*?)["']?(?=\s+(?:and|or|with|without|created|that|who|from|in|last|this|limit|order)\b|[,.]|\s*$)/i
+  );
   if (industry && objectName === "Account") {
     wheres.push(`Industry = '${escapeSoql(industry[1].trim())}'`);
   }
+
+  // Take out everything the rules above understood, then see what is left.
+  if (named) take(new RegExp(escapeRegExp(named[0].trim().toLowerCase())));
+  if (email) take(new RegExp(escapeRegExp(email[0].toLowerCase())));
+  if (industry && objectName === "Account") take(new RegExp(escapeRegExp(industry[0].trim().toLowerCase())));
+  if (canClose) take(/\b(open|closed)\b/);
+  if (["User", "Flow"].includes(objectName)) take(/\b(active|inactive|draft)\b/);
+  if (objectName === "Opportunity") take(/\bwon\b/);
+  take(/\blast\s+(?:\d+\s+|n\s+)?days?\b/);
+  take(/\b(?:last\s+week|this\s+week|today|yesterday)\b/);
+  if (lim) take(new RegExp(escapeRegExp(lim[0])));
+  const ignored = leftoverWords(rest, resolvedObj, objectName);
 
   if (countOnly) {
     const where = wheres.length ? ` WHERE ${wheres.join(" AND ")}` : "";
@@ -497,6 +543,7 @@ function ruleBasedSoql(text, sobjects = [], resolved = null, apiMode = "rest") {
     return {
       soql: `SELECT COUNT() FROM ${objectName}${where}`,
       source: "rules",
+      ignored,
       notes
     };
   }
@@ -513,8 +560,32 @@ function ruleBasedSoql(text, sobjects = [], resolved = null, apiMode = "rest") {
   return {
     soql: `SELECT ${fields.join(", ")} FROM ${objectName}${where}${order} LIMIT ${limit}`,
     source: "rules",
+    ignored,
     notes
   };
+}
+
+const FILLER = new Set(
+  ("a an the get show list give fetch find all me my us of for with from to in on at by and records record rows data query select please " +
+    "need want pull return display every each those these that this where which whose who are is was were be do does it its i can you " +
+    "created updated modified count how many number total org salesforce name names id ids field fields email emails phone phones " +
+    "industry status priority newest latest recent oldest first top limit order sort sorted details info information their have has " +
+    "sobject object objects custom metadata type types tooling versions version history component components definition definitions")
+    .split(" ")
+);
+
+/** Words that asked for something the rules did not do, in the order they were written. */
+function leftoverWords(rest, resolved, objectName) {
+  const known = `${normalizeKey(objectName)} ${normalizeKey(resolved?.label || "")}`;
+  const words = (rest.match(/[a-z0-9_]+/g) || []).filter((w) => {
+    if (FILLER.has(w)) return false;
+    const key = normalizeKey(w);
+    const singular = key.replace(/ies$/, "y").replace(/s$/, "");
+    if (known.includes(key) || (singular.length > 2 && known.includes(singular))) return false;
+    const alias = OBJECT_ALIASES[w] || TOOLING_ALIASES[w];
+    return alias !== objectName;
+  });
+  return [...new Set(words)].join(" ");
 }
 
 function escapeSoql(value) {

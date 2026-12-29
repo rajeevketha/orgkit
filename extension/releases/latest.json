@@ -1,9 +1,9 @@
 {
-  "version": "1.12.1",
+  "version": "1.14.1",
   "storeZip": "OrgKit-store.zip",
-  "storeZipVersioned": "OrgKit-1.12.1-store.zip",
-  "testingZip": "OrgKit-1.12.1-for-testing.zip",
+  "storeZipVersioned": "OrgKit-1.14.1-store.zip",
+  "testingZip": "OrgKit-1.14.1-for-testing.zip",
   "currentZip": "OrgKit-CURRENT.zip",
   "listingZip": "OrgKit-CWS-listing.zip",
-  "listingZipVersioned": "OrgKit-CWS-listing-1.12.1.zip"
+  "listingZipVersioned": "OrgKit-CWS-listing-1.14.1.zip"
 }

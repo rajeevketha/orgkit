@@ -44,7 +44,7 @@
   <main>
     <div class="card">
       <h1>OrgKit Privacy Policy</h1>
-      <p class="muted">Last updated: 30 July 2026 · Applies to the OrgKit Chrome extension</p>
+      <p class="muted">Last updated: 29 December 2026 · Applies to the OrgKit Chrome extension</p>
 
       <h2>Summary</h2>
       <p>
@@ -101,9 +101,11 @@
 
       <h2>Destructive actions</h2>
       <p>
-        Features that update or delete Salesforce records (for example All data Save/Delete, inactive
-        flow version deletion) run only after an explicit action in the UI and, for deletes, a confirmation
-        dialog. OrgKit cannot delete Active flow versions via the cleaner.
+        Features that change Salesforce data (All data Save/Delete, CSV import, REST explorer requests other
+        than GET, inactive flow version deletion) run only after an explicit action in the UI and a confirmation
+        that names the org. Anonymous Apex asks for confirmation in production. OrgKit cannot delete Active flow
+        versions via the cleaner. CSV files you import are read in the browser, sent only to the Salesforce org
+        you chose, and not kept. The REST explorer remembers the last 20 addresses, never bodies or responses.
       </p>
 
       <h2>Data retention</h2>

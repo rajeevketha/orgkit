@@ -6,6 +6,8 @@ import {
   to18,
   buildRecordUrl,
   sameOrgAffinity,
+  builtInApiVersions,
+  apiVersionsFromOrg,
   DEFAULT_API_VERSION
 } from "../lib/salesforce.js";
 import { generateSoql } from "../lib/nl-soql.js";
@@ -18,6 +20,18 @@ import { buildFormula, FORMULA_HELPERS } from "../lib/formula-builder.js";
 import { analyzePermissions, buildPermissionQueries } from "../lib/permissions.js";
 import { reviewApex } from "../lib/apex-review.js";
 import { aiComplete } from "../lib/ai.js";
+import {
+  parseCsv,
+  importableFields,
+  externalIdFields,
+  autoMap,
+  defaultUpsertKey,
+  buildImport,
+  toBatches,
+  describeSaveErrors,
+  resultsTable
+} from "../lib/data-import.js";
+import { REST_METHODS, REST_TEMPLATES, resolveRestUrl, assertRestBody } from "../lib/rest-request.js";
 import {
   summarizeField,
   filterFields,
@@ -79,8 +93,14 @@ import {
   getTokenAtCursor,
   filterApiNames,
   applySuggestion,
-  isValidSObjectName
+  isValidSObjectName,
+  assistDescribe,
+  fieldChoices,
+  valueChoices,
+  insertAllFields,
+  POLYMORPHIC_FIELDS
 } from "../lib/soql-assist.js";
+import { searchTerms, viewRows } from "../lib/query-view.js";
 import {
   isSalesforceId,
   isCustomMetadataType,
@@ -126,6 +146,8 @@ import {
 } from "../lib/flow-version-compare.js";
 
 const FEATURES = [
+  { id: "data-import", title: "Import CSV", blurb: "Insert, update, or upsert records from a file" },
+  { id: "rest", title: "REST explorer", blurb: "Call any Salesforce REST address in this org" },
   {
     id: "flow-clean",
     title: "Inactive flow versions",
@@ -163,6 +185,8 @@ const TITLES = {
   links: "Setup links",
   "soql-run": "SOQL runner",
   "anon-apex": "Apex",
+  "data-import": "Import CSV",
+  rest: "REST explorer",
   ids: "Record / ID",
   favs: "Favorites"
 };
@@ -189,6 +213,8 @@ const state = {
     soql: null,
     nl: null
   },
+  /** Search and sort applied to each result: { search, column, sortBy, descending } */
+  queryViews: { soql: {}, nl: {} },
   recordEditor: {
     open: false,
     key: null,
@@ -236,17 +262,19 @@ const state = {
   soqlAssist: {
     mode: "rest",
     objectNames: [],
-    fieldsByKey: {},
+    describes: {},
     activeObject: null,
     suggestions: [],
     activeIndex: 0,
     token: null,
-    loadSeq: 0,
+    refreshSeq: 0,
     suppressSuggest: false,
     suggestTimer: null
   },
   apexClassResults: [],
   orgLimits: null,
+  importJob: null,
+  apiVersionsFor: "",
   sessionActivity: [],
   scratchPad: { soql: "", apex: "" },
   scratchSaveTimer: null,
@@ -292,6 +320,8 @@ async function init() {
   bindFeatureActions();
   bindUtilityActions();
   bindRecordDrawer();
+  bindDataImport();
+  bindRestExplorer();
   fillApiVersions();
   fillMetaTypeSelect();
   fillPackageTypeSelect();
@@ -452,7 +482,7 @@ function showView(id) {
   if (id === "home") {
     refreshWorkbench().catch(() => {});
   }
-  if (id === "describe" || id === "perms" || id === "schema") {
+  if (id === "describe" || id === "perms" || id === "schema" || id === "data-import") {
     preloadGlobalObjects().catch(() => {});
   }
   if (id === "soql-run") {
@@ -844,17 +874,64 @@ function bindUtilityActions() {
 
 function bindQueryExportPanel(panel, key, statusEl) {
   if (!panel) return;
+  let timer = null;
+  const onSearch = () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      const view = state.queryViews[key];
+      view.search = panel.querySelector("[data-query-search]").value;
+      view.column = panel.querySelector("[data-query-column]").value;
+      drawQueryTable(panel, statusEl, key);
+    }, 150);
+  };
+  panel.querySelector("[data-query-search]")?.addEventListener("input", onSearch);
+  panel.querySelector("[data-query-column]")?.addEventListener("change", onSearch);
   panel.addEventListener("click", async (e) => {
+    const sort = e.target.closest("[data-sort]");
+    if (sort) {
+      const view = state.queryViews[key];
+      const name = sort.dataset.sort;
+      if (view.sortBy !== name) Object.assign(view, { sortBy: name, descending: false });
+      else if (!view.descending) view.descending = true;
+      else Object.assign(view, { sortBy: "", descending: false });
+      drawQueryTable(panel, statusEl, key);
+      return;
+    }
+    const more = e.target.closest("[data-more]");
+    if (more) {
+      await loadMoreRows(panel, key, statusEl, more.dataset.more === "all");
+      return;
+    }
     const btn = e.target.closest("[data-export]");
     if (!btn) return;
-    const table = state.lastQueryTables[key];
-    const json = state.lastQueryJson[key] || "";
+    const { table, json, filtered } = shownResult(key);
     try {
       await handleQueryExport(btn.dataset.export, table, json, statusEl);
+      if (filtered && statusEl) {
+        statusEl.textContent += ` Only the ${table.recordCount} rows that match your search are included.`;
+      } else if (table?.done === false && statusEl) {
+        statusEl.textContent += ` Only the ${table.recordCount} loaded rows of ${table.totalSize} are included. Use Load all rows first for the rest.`;
+      }
     } catch (err) {
       if (statusEl) statusEl.textContent = err.message || String(err);
     }
   });
+}
+
+/** The rows as shown: searched and sorted. Exports use this, so what you see is what you get. */
+function shownResult(key) {
+  const table = state.lastQueryTables[key];
+  const json = state.lastQueryJson[key] || "";
+  const view = state.queryViews[key];
+  const filtered = searchTerms(view.search).length > 0;
+  if (!table || (!filtered && !view.sortBy)) return { table, json, filtered: false };
+  const order = viewRows(table, view);
+  const { records, queryResult } = state.lastQueryRecords[key];
+  return {
+    table: { ...table, rows: order.map((i) => table.rows[i]), recordCount: order.length },
+    json: JSON.stringify({ ...queryResult, records: order.map((i) => records[i]) }, null, 2),
+    filtered
+  };
 }
 
 async function handleQueryExport(kind, table, json, statusEl) {
@@ -898,15 +975,69 @@ function renderQueryResult(panel, statusEl, key, queryResult, soqlText = "", opt
     (key === "nl" && state.lastGenApiMode === "tooling");
   state.lastQueryTables[key] = table;
   state.lastQueryJson[key] = JSON.stringify(queryResult, null, 2);
-  state.lastQueryRecords[key] = { records, sobjectType, tooling, soqlText };
+  state.lastQueryRecords[key] = {
+    records,
+    sobjectType,
+    tooling,
+    soqlText,
+    queryResult,
+    tabUrl: options.tabUrl || state.tab?.url || ""
+  };
+  panel?.querySelectorAll("[data-more]").forEach((btn) => {
+    btn.classList.toggle("hidden", table.done !== false || !queryResult?.nextRecordsUrl);
+    btn.disabled = false;
+  });
   state.lastSoqlJson = state.lastQueryJson[key];
 
   if (!panel) return;
   panel.classList.remove("hidden");
+  const columnSelect = panel.querySelector("[data-query-column]");
+  if (columnSelect) {
+    columnSelect.replaceChildren(new Option("All columns", ""), ...table.columns.map((c) => new Option(c, c)));
+    const view = state.queryViews[key];
+    if (!table.columns.includes(view.column)) view.column = "";
+    columnSelect.value = view.column;
+  }
+  drawQueryTable(panel, statusEl, key);
+}
+
+/** Shows `text`, marking the parts that match the search. */
+function fillCell(td, text, terms) {
+  const lower = terms.length ? text.toLowerCase() : "";
+  let at = 0;
+  while (terms.length) {
+    let next = -1;
+    let length = 0;
+    for (const t of terms) {
+      const i = lower.indexOf(t, at);
+      if (i >= 0 && (next < 0 || i < next)) [next, length] = [i, t.length];
+    }
+    if (next < 0) break;
+    const mark = document.createElement("mark");
+    mark.textContent = text.slice(next, next + length);
+    td.append(text.slice(at, next), mark);
+    at = next + length;
+  }
+  td.append(text.slice(at));
+}
+
+function drawQueryTable(panel, statusEl, key) {
+  const table = state.lastQueryTables[key];
+  if (!table) return;
+  const { records, sobjectType, tooling } = state.lastQueryRecords[key];
+  const view = state.queryViews[key];
+  const terms = searchTerms(view.search);
+  const order = viewRows(table, view);
   const meta = panel.querySelector("[data-query-meta]");
   const wrap = panel.querySelector("[data-query-table]");
-  if (meta) {
-    const more = table.done === false ? " · more rows available" : "";
+  if (meta && terms.length) {
+    meta.textContent = `${order.length} of ${table.recordCount} loaded rows match${
+      table.done === false ? ` · ${table.totalSize - table.recordCount} more not loaded or searched` : ""
+    }${order.length > MAX_TABLE_ROWS ? ` · showing the first ${MAX_TABLE_ROWS}` : ""}`;
+  } else if (meta) {
+    const more =
+      (table.done === false ? " · more rows available" : "") +
+      (table.recordCount > MAX_TABLE_ROWS ? ` · showing the first ${MAX_TABLE_ROWS}, exports include all loaded rows` : "");
     const typeBit = sobjectType ? ` · ${sobjectType}` : "";
     meta.textContent = `${table.recordCount} row${table.recordCount === 1 ? "" : "s"} · ${table.columns.length} column${
       table.columns.length === 1 ? "" : "s"
@@ -924,6 +1055,14 @@ function renderQueryResult(panel, statusEl, key, queryResult, soqlText = "", opt
     return;
   }
 
+  if (!order.length) {
+    const empty = document.createElement("div");
+    empty.className = "query-empty";
+    empty.textContent = "No loaded rows match your search.";
+    wrap.appendChild(empty);
+    return;
+  }
+
   const idColIdx = table.columns.findIndex((c) => c === "Id");
   const tableEl = document.createElement("table");
   tableEl.className = "query-table";
@@ -934,15 +1073,23 @@ function renderQueryResult(panel, statusEl, key, queryResult, soqlText = "", opt
   headRow.appendChild(thAct);
   for (const col of table.columns) {
     const th = document.createElement("th");
-    th.textContent = col;
-    th.title = col;
+    const sorted = view.sortBy === col;
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "query-sort";
+    btn.dataset.sort = col;
+    btn.textContent = `${col}${sorted ? (view.descending ? " ↓" : " ↑") : ""}`;
+    btn.title = `Sort by ${col}`;
+    if (sorted) th.setAttribute("aria-sort", view.descending ? "descending" : "ascending");
+    th.appendChild(btn);
     headRow.appendChild(th);
   }
   thead.appendChild(headRow);
   tableEl.appendChild(thead);
 
   const tbody = document.createElement("tbody");
-  table.rows.forEach((row, rowIdx) => {
+  order.slice(0, MAX_TABLE_ROWS).forEach((rowIdx) => {
+    const row = table.rows[rowIdx];
     const tr = document.createElement("tr");
     const record = records[rowIdx] || null;
     const recordId = extractRecordId(record, row, table.columns);
@@ -1006,7 +1153,7 @@ function renderQueryResult(panel, statusEl, key, queryResult, soqlText = "", opt
         });
         td.appendChild(a);
       } else {
-        td.textContent = cell;
+        fillCell(td, cell, !view.column || view.column === table.columns[colIdx] ? terms : []);
       }
       td.title = cell;
       tr.appendChild(td);
@@ -1024,6 +1171,54 @@ function renderQueryResult(panel, statusEl, key, queryResult, soqlText = "", opt
   );
 }
 
+const MAX_TABLE_ROWS = 2000;
+const MAX_LOADED_ROWS = 50000;
+
+/** Fetches the next page, or every page, and redraws. Stops quietly if a newer query has started. */
+async function loadMoreRows(panel, key, statusEl, all) {
+  const start = state.lastQueryRecords[key];
+  if (!start?.queryResult?.nextRecordsUrl || start.loading) return;
+  start.loading = true;
+  panel.querySelectorAll("[data-more]").forEach((btn) => { btn.disabled = true; });
+  const records = [...start.records];
+  let page = start.queryResult;
+  let failure = "";
+  try {
+    do {
+      const res = await send("queryMore", { tabUrl: start.tabUrl, nextRecordsUrl: page.nextRecordsUrl });
+      if (!res.ok) throw new Error(res.error);
+      page = res.result;
+      records.push(...(page.records || []));
+      if (state.lastQueryRecords[key] !== start) return;
+      setQueryStatus(statusEl, `Loaded ${records.length} of ${page.totalSize}…`, "busy");
+    } while (all && page.nextRecordsUrl && records.length < MAX_LOADED_ROWS);
+  } catch (e) {
+    failure = e.message || String(e);
+  }
+  if (state.lastQueryRecords[key] !== start) return;
+  const { nextRecordsUrl, ...rest } = page;
+  renderQueryResult(
+    panel,
+    statusEl,
+    key,
+    { ...rest, ...(nextRecordsUrl ? { nextRecordsUrl } : {}), records },
+    start.soqlText,
+    { tooling: start.tooling, tabUrl: start.tabUrl }
+  );
+  if (failure) setQueryStatus(statusEl, `Stopped at ${records.length} rows: ${failure}`, "error");
+  else if (all && nextRecordsUrl) setQueryStatus(statusEl, `Stopped at ${records.length} rows to keep this page fast. Narrow the query for the rest.`, "info");
+}
+
+function isProductionOrg(org) {
+  return Boolean(org) && !org.isSandbox && !org.isDevEd;
+}
+
+/** Same question everywhere OrgKit is about to change an org, with the org always named. */
+function confirmInOrg(org, action) {
+  const where = `${org?.hostname || "this org"} (${org?.envLabel || "unknown"})`;
+  return confirm(`${isProductionOrg(org) ? "THIS IS PRODUCTION.\n\n" : ""}${action}\n\nOrg: ${where}`);
+}
+
 function recordIdHint(table) {
   return table.columns.includes("Id");
 }
@@ -1039,7 +1234,10 @@ function clearQueryResult(panel, statusEl, key, message, kind = "info") {
   state.lastQueryTables[key] = null;
   state.lastQueryJson[key] = "";
   state.lastQueryRecords[key] = null;
+  state.queryViews[key] = {};
   if (panel) {
+    const search = panel.querySelector("[data-query-search]");
+    if (search) search.value = "";
     panel.classList.add("hidden");
     const wrap = panel.querySelector("[data-query-table]");
     if (wrap) wrap.replaceChildren();
@@ -1235,9 +1433,7 @@ async function saveRecordDrawer() {
     return;
   }
   const fieldList = Object.keys(body).join(", ");
-  const ok = confirm(
-    `Update ${ed.sobject} ${ed.id}?\n\nFields: ${fieldList}\n\nThis writes to your Salesforce org using your current session.`
-  );
+  const ok = confirmInOrg(state.org, `Update ${ed.sobject} ${ed.id}?\n\nFields: ${fieldList}`);
   if (!ok) {
     setRecordDrawerStatus("Save cancelled.");
     return;
@@ -1266,7 +1462,7 @@ async function deleteRecordDrawer() {
   const ed = state.recordEditor;
   if (!ed?.sobject || !ed?.id) return;
   if (!ed.deletable) throw new Error("This object is not deletable.");
-  const ok = confirm(`Delete ${ed.sobject} ${ed.id}? This cannot be undone from OrgKit.`);
+  const ok = confirmInOrg(state.org, `Delete ${ed.sobject} ${ed.id}? This cannot be undone from OrgKit.`);
   if (!ok) return;
   setRecordDrawerStatus("Deleting…");
   const res = await send("deleteSObject", {
@@ -1285,16 +1481,37 @@ async function deleteRecordDrawer() {
 
 function fillApiVersions() {
   const select = $("#apiVersion");
-  for (let v = 62; v >= 50; v -= 1) {
-    const opt = document.createElement("option");
-    opt.value = `${v}.0`;
-    opt.textContent = `v${v}.0`;
-    if (`${v}.0` === DEFAULT_API_VERSION) opt.selected = true;
-    select.appendChild(opt);
-  }
+  setApiVersionOptions(select, builtInApiVersions(), DEFAULT_API_VERSION);
   chrome.storage.sync.get({ apiVersion: DEFAULT_API_VERSION }, (data) => {
-    if (data.apiVersion) select.value = data.apiVersion;
+    if (data.apiVersion) setApiVersionOptions(select, [...select.options].map((o) => o.value), data.apiVersion);
   });
+}
+
+function setApiVersionOptions(select, versions, wanted) {
+  select.replaceChildren(
+    ...versions.map((v) => {
+      const opt = document.createElement("option");
+      opt.value = v;
+      opt.textContent = `v${v}`;
+      return opt;
+    })
+  );
+  // An org that is not on the wanted version yet gets the newest one it has.
+  select.value = versions.includes(wanted) ? wanted : versions[0];
+}
+
+/** Swap the built-in list for what this org really supports. */
+async function refreshApiVersions() {
+  const base = state.session?.sid ? state.session.apiBase || state.org?.apiBase || "" : "";
+  if (!base || state.apiVersionsFor === base) return;
+  state.apiVersionsFor = base;
+  const res = await send("listApiVersions", { tabUrl: await requireTabUrl() });
+  if (!res.ok) {
+    state.apiVersionsFor = "";
+    return;
+  }
+  const { apiVersion: saved } = await chrome.storage.sync.get({ apiVersion: DEFAULT_API_VERSION });
+  setApiVersionOptions($("#apiVersion"), apiVersionsFromOrg(res.result), saved);
 }
 
 async function loadPreferredOrgKey() {
@@ -1370,6 +1587,12 @@ async function switchActiveSession(orgKey) {
     state.schemaFieldMenu = null;
     hideSchemaFieldMenu();
     state.globalObjects = null;
+    // Objects and fields differ per org, so suggestions must not carry over.
+    state.soqlAssist.describes = {};
+    state.soqlAssist.objectNames = [];
+    state.soqlAssist.activeObject = null;
+    hideSoqlSuggest();
+    if ($("#view-soql-run")?.classList.contains("active")) ensureSoqlObjectList(true).catch(() => {});
     state.lastQueryTables = { soql: null, nl: null };
     state.lastQueryRecords = { soql: null, nl: null };
   }
@@ -1425,7 +1648,8 @@ function findOrgInList(list, { orgKey, org, session, tabUrl } = {}) {
 }
 
 function currentOrgListEntry() {
-  if (!state.org && !state.tab?.url && !state.launchTabUrl) return null;
+  // With no Salesforce tab open, state.tab is OrgKit itself. That is not a session.
+  if (!state.org && !isSalesforceUrl(state.tab?.url || "") && !isSalesforceUrl(state.launchTabUrl || "")) return null;
   const orgKey =
     state.session?.userInfo?.organization_id ||
     state.org?.apiBase ||
@@ -1552,6 +1776,7 @@ async function refreshOrg() {
     state.session = res.result.session;
     if (res.result.launchTabUrl) state.launchTabUrl = res.result.launchTabUrl;
     setOrgBanner(state.org, state.session);
+    refreshApiVersions().catch(() => {});
     // Paint Active session immediately with the current org — don't wait for full scan.
     renderSessionSwitcher(state.availableOrgs || []);
   }
@@ -1748,8 +1973,13 @@ async function onRunAnonApex() {
   debug.textContent = "";
   const apex = $("#anonApexInput").value;
   try {
+    const tabUrl = await requireTabUrl();
+    if (isProductionOrg(state.org) && !confirmInOrg(state.org, "Run this Apex? It can change or delete live data, and it cannot be undone.")) {
+      box.innerHTML = `<div class="summary-bar">Canceled. Nothing ran.</div>`;
+      return;
+    }
     const res = await send("executeAnonymous", {
-      tabUrl: await requireTabUrl(),
+      tabUrl,
       apex,
       apiVersion: apiVersion()
     });
@@ -1800,6 +2030,11 @@ async function onFetchAnonDebug() {
   }
 }
 
+function sessionText(session) {
+  if (session?.sid && session.userInfo) return "Session: connected";
+  return session?.sid ? "Session: expired or not confirmed. Sign in to this org again." : "Not signed in to this org";
+}
+
 function setOrgBanner(org, session) {
   const banner = $("#orgBanner");
   const pill = $("#envPill");
@@ -1828,7 +2063,7 @@ function setOrgBanner(org, session) {
     Array.isArray(state.availableOrgs) && state.availableOrgs.length > 1
       ? ` · ${state.availableOrgs.length} sessions — use Active session to switch`
       : "";
-  meta.textContent = [user, orgId ? `Org: ${orgId}` : "", session?.sid ? "Session: connected" : "Session: navigation only"]
+  meta.textContent = [user, orgId ? `Org: ${orgId}` : "", sessionText(session)]
     .filter(Boolean)
     .join(" · ") + multi;
 }
@@ -1860,6 +2095,7 @@ async function onGenSoql() {
     let sobjects = await loadNlSObjects(apiMode);
     const result = await generateSoql($("#nlInput").value, { sobjects, apiMode });
     state.lastGenSoql = result.soql;
+    state.lastGenIgnored = result.ignored || "";
     state.lastGenApiMode = result.apiMode || apiMode;
     setStatusMessage(
       out,
@@ -1868,7 +2104,11 @@ async function onGenSoql() {
         .join("\n")}`,
       "ok"
     );
-    setQueryStatus(status, "SOQL ready — click Run to execute against your org session.", "ok");
+    if (result.ignored) {
+      setQueryStatus(status, `Check this query before you run it. It leaves out: ${result.ignored}.`, "error");
+    } else {
+      setQueryStatus(status, "SOQL ready — click Run to execute against your org session.", "ok");
+    }
   } catch (e) {
     setStatusMessage(out, e.message, "error");
     setQueryStatus(status, e.message, "error");
@@ -1923,6 +2163,7 @@ async function onRunGenSoql() {
     });
     if (!res.ok) throw new Error(res.error);
     renderQueryResult(panel, status, "nl", res.result, state.lastGenSoql, { tooling });
+    if (state.lastGenIgnored) setQueryStatus(status, `These rows ignore part of your request: ${state.lastGenIgnored}.`, "error");
   } catch (e) {
     clearQueryResult(panel, status, "nl", e.message, "error");
   }
@@ -5060,7 +5301,8 @@ async function onDeleteInactiveFlows() {
     .filter((f) => state.inactiveFlowSelected.includes(f.id))
     .map((f) => `v${f.versionNumber} ${f.label} (${f.status})`)
     .slice(0, 15);
-  const ok = confirm(
+  const ok = confirmInOrg(
+    state.org,
     `Delete ${state.inactiveFlowSelected.length} inactive flow version(s)?\n\n${names.join("\n")}${
       state.inactiveFlowSelected.length > 15 ? "\n…" : ""
     }\n\nActive versions are never deleted. This cannot be undone.`
@@ -5135,11 +5377,8 @@ async function openQuickLink(item) {
       : state.org.origin.replace(".my.salesforce.com", ".lightning.force.com");
     url = `${lightningHost}${item.path}`;
   }
-  if (item.newTab) await chrome.tabs.create({ url });
-  else if (state.tab?.id) {
-    await chrome.tabs.update(state.tab.id, { url });
-    window.close();
-  } else await chrome.tabs.create({ url });
+  // Always a new tab: the Salesforce tab may hold unsaved work.
+  await chrome.tabs.create({ url });
 }
 
 async function runSoqlManual() {
@@ -5209,6 +5448,15 @@ function bindSoqlAssist() {
     }
   });
 
+  $("#soqlAllFields")?.addEventListener("click", addAllSoqlFields);
+  input.addEventListener("keydown", (e) => {
+    if (!(e.ctrlKey || e.metaKey) || (e.key !== "Enter" && e.code !== "Space")) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    if (e.key === "Enter") runSoqlManual();
+    else addAllSoqlFields();
+  });
+
   let timer = null;
   const schedule = () => {
     // User is typing again — allow suggestions to reopen.
@@ -5228,7 +5476,7 @@ function bindSoqlAssist() {
     schedule();
   });
   input.addEventListener("keyup", (e) => {
-    if (["ArrowDown", "ArrowUp", "Enter", "Tab", "Escape"].includes(e.key)) return;
+    if (["ArrowDown", "ArrowUp", "Enter", "Tab", "Escape", "Control", "Meta"].includes(e.key) || e.ctrlKey || e.metaKey) return;
     schedule();
   });
   input.addEventListener("keydown", onSoqlSuggestKeydown);
@@ -5316,40 +5564,104 @@ function fieldCacheKey(objectName) {
   return `${soqlApiMode()}:${objectName}`;
 }
 
+/** Fields and child relationships of one object, asked for once per object. */
+function loadAssistObject(objectName, force = false) {
+  const { describes, objectNames } = state.soqlAssist;
+  const key = fieldCacheKey(objectName.toLowerCase());
+  if (!force && describes[key]) return describes[key];
+  // Still typing the name: do not ask Salesforce for "Acc".
+  if (!force && objectNames.length && !objectNames.some((n) => n.toLowerCase() === objectName.toLowerCase())) {
+    return Promise.resolve(null);
+  }
+  const loading = (async () => {
+    await ensureSalesforceSiteAccess();
+    const res = await send("describeSObject", {
+      tabUrl: await requireTabUrl(),
+      sobject: objectName,
+      apiVersion: apiVersion(),
+      tooling: soqlApiMode() === "tooling"
+    });
+    if (!res.ok) throw new Error(res.error);
+    return assistDescribe(res.result);
+  })();
+  describes[key] = loading;
+  loading.catch(() => {
+    if (describes[key] === loading) delete describes[key];
+  });
+  return loading;
+}
+
 async function ensureSoqlFieldsForActiveObject(force = false) {
   const objectName = resolveSoqlObjectName();
   if (!objectName) return null;
-  const key = fieldCacheKey(objectName);
-  if (!force && state.soqlAssist.fieldsByKey[key]) {
-    state.soqlAssist.activeObject = objectName;
-    return state.soqlAssist.fieldsByKey[key];
-  }
-  const seq = ++state.soqlAssist.loadSeq;
   const hintEl = $("#soqlAssistHint");
-  if (hintEl) hintEl.textContent = `Loading fields for ${objectName}…`;
-  await ensureSalesforceSiteAccess();
-  const res = await send("describeSObject", {
-    tabUrl: await requireTabUrl(),
-    sobject: objectName,
-    apiVersion: apiVersion(),
-    tooling: soqlApiMode() === "tooling"
-  });
-  if (!res.ok) throw new Error(res.error);
-  if (seq !== state.soqlAssist.loadSeq) return null;
-  const fields = (res.result?.fields || []).map((f) => ({
-    name: f.name,
-    label: f.label,
-    type: f.type
-  }));
-  state.soqlAssist.fieldsByKey[key] = fields;
+  if (hintEl && state.soqlAssist.activeObject !== objectName) hintEl.textContent = `Loading fields for ${objectName}…`;
+  let info = null;
+  try {
+    info = await loadAssistObject(objectName, force);
+  } catch (e) {
+    if (hintEl && resolveSoqlObjectName() === objectName) hintEl.textContent = `Could not load fields for ${objectName}: ${e.message}`;
+    throw e;
+  }
+  if (resolveSoqlObjectName() !== objectName) return null;
+  if (!info) {
+    if (hintEl) hintEl.textContent = `${objectName} is not an object in this org.`;
+    return null;
+  }
   state.soqlAssist.activeObject = objectName;
   if ($("#soqlObjectHint") && !$("#soqlObjectHint").value) {
     $("#soqlObjectHint").value = objectName;
   }
   if (hintEl) {
-    hintEl.textContent = `${objectName} · ${fields.length} fields available for suggestions.`;
+    hintEl.textContent = `${objectName} · ${info.fields.length} fields available for suggestions.`;
+  }
+  return info.fields;
+}
+
+/** Fields at the cursor: follows subqueries and lookups such as Account.Owner. */
+async function fieldsAtCursor(info) {
+  let objectName = info.object || resolveSoqlObjectName();
+  if (!objectName) return [];
+  if (info.childOf) {
+    const parent = await loadAssistObject(info.childOf);
+    objectName = parent?.children[objectName.toLowerCase()] || objectName;
+  }
+  let fields = (await loadAssistObject(objectName))?.fields || [];
+  for (const step of info.path) {
+    const lookup = fields.find((f) => f.relationshipName?.toLowerCase() === step.toLowerCase());
+    if (!lookup) return [];
+    if (lookup.referenceTo.length !== 1) return POLYMORPHIC_FIELDS;
+    fields = (await loadAssistObject(lookup.referenceTo[0]))?.fields || [];
   }
   return fields;
+}
+
+async function addAllSoqlFields() {
+  const ta = $("#soqlInput");
+  const status = $("#soqlQueryStatus");
+  hideSoqlSuggest();
+  try {
+    const objectName = resolveSoqlObjectName();
+    if (!objectName) throw new Error("Choose an object first, or write SELECT Id FROM and the object name.");
+    const before = ta.value;
+    const info = await loadAssistObject(objectName);
+    if (!info) throw new Error(`${objectName} is not an object in this org.`);
+    if (ta.value !== before) return;
+    const next = insertAllFields(before, info.fields, objectName);
+    if (!next) throw new Error("Write SELECT Id FROM and the object name first, then add all fields.");
+    ta.value = next.text;
+    state.soqlAssist.suppressSuggest = true;
+    ta.focus();
+    setQueryStatus(
+      status,
+      next.text.length > 12000
+        ? `Added ${next.added} fields. This query is very long, so Salesforce may refuse it. Remove some fields if it does.`
+        : `Added ${next.added} fields.`,
+      "ok"
+    );
+  } catch (e) {
+    setQueryStatus(status, e.message, "error");
+  }
 }
 
 function seedSoqlFromObject(objectName) {
@@ -5369,55 +5681,43 @@ function seedSoqlFromObject(objectName) {
   ta.setSelectionRange(cursor, cursor);
 }
 
-function refreshSoqlSuggestions() {
+async function refreshSoqlSuggestions() {
   const ta = $("#soqlInput");
   const box = $("#soqlSuggest");
   if (!ta || !box) return;
+  const seq = ++state.soqlAssist.refreshSeq;
   if (state.soqlAssist.suppressSuggest) {
     hideSoqlSuggest();
     return;
   }
-  const tokenInfo = getTokenAtCursor(ta.value, ta.selectionStart);
-  state.soqlAssist.token = tokenInfo;
-
-  if (!tokenInfo.context) {
-    hideSoqlSuggest();
-    return;
-  }
-
+  const text = ta.value;
+  const info = getTokenAtCursor(text, ta.selectionStart);
   let items = [];
-  if (tokenInfo.context === "select") {
-    const objectName = resolveSoqlObjectName();
-    const fields = objectName ? state.soqlAssist.fieldsByKey[fieldCacheKey(objectName)] : null;
-    if (!fields?.length) {
-      hideSoqlSuggest();
-      return;
+  if (info.context === "from") {
+    items = filterApiNames(state.soqlAssist.objectNames, info.token, 40);
+  } else if (info.context) {
+    let fields = [];
+    try {
+      fields = await fieldsAtCursor(info);
+    } catch {
+      /* the hint above the editor says why */
     }
-    items = filterApiNames(fields, tokenInfo.token, 40);
-  } else if (tokenInfo.context === "from") {
-    items = filterApiNames(
-      state.soqlAssist.objectNames.map((name) => ({ name, label: "", type: "" })),
-      tokenInfo.token,
-      40
-    );
-    // Exact object already chosen — close list
-    if (
-      tokenInfo.token &&
-      state.soqlAssist.objectNames.some((n) => n.toLowerCase() === tokenInfo.token.toLowerCase()) &&
-      items.length === 1 &&
-      items[0].name.toLowerCase() === tokenInfo.token.toLowerCase()
-    ) {
-      hideSoqlSuggest();
-      return;
-    }
+    // Something else was typed or picked while the fields were loading.
+    if (seq !== state.soqlAssist.refreshSeq || ta.value !== text || state.soqlAssist.suppressSuggest) return;
+    items =
+      info.context === "value"
+        ? valueChoices(fields.find((f) => f.name.toLowerCase() === info.field.toLowerCase()), info)
+        : filterApiNames(fieldChoices(fields, info.context), info.token, 40);
   }
-
-  state.soqlAssist.suggestions = items;
-  state.soqlAssist.activeIndex = 0;
+  // Nothing left to complete once the whole name is typed.
+  if (items.length === 1 && items[0].name.toLowerCase() === info.token.toLowerCase()) items = [];
   if (!items.length) {
     hideSoqlSuggest();
     return;
   }
+  state.soqlAssist.token = info;
+  state.soqlAssist.suggestions = items;
+  state.soqlAssist.activeIndex = 0;
   renderSoqlSuggest();
 }
 
@@ -5444,6 +5744,7 @@ function renderSoqlSuggest() {
     box.appendChild(btn);
   });
   box.classList.remove("hidden");
+  box.querySelector(".active")?.scrollIntoView({ block: "nearest" });
 }
 
 function hideSoqlSuggest() {
@@ -5483,13 +5784,20 @@ function applySoqlSuggestion(index) {
   const item = state.soqlAssist.suggestions[index];
   const tokenInfo = state.soqlAssist.token;
   if (!ta || !item || !tokenInfo) return;
-  const appendComma = tokenInfo.context === "select";
+  const isLookup = item.name.endsWith(".");
+  const appendComma = tokenInfo.context === "select" && !tokenInfo.inFunction && !isLookup;
   const { text, cursor } = applySuggestion(ta.value, tokenInfo.start, tokenInfo.end, item.name, {
     appendComma
   });
   ta.value = text;
   ta.focus();
   ta.setSelectionRange(cursor, cursor);
+
+  if (isLookup) {
+    // Owner. was picked: go straight on to the owner's fields.
+    refreshSoqlSuggestions();
+    return;
+  }
 
   // Close and stay closed until the user types again (do not auto-reopen).
   state.soqlAssist.suppressSuggest = true;
@@ -5648,6 +5956,274 @@ async function saveCurrentPage() {
   await chrome.storage.sync.set({ favorites: state.favorites.slice(0, 50) });
   renderFavorites();
   showView("favs");
+}
+
+function bindDataImport() {
+  $("#importFile")?.addEventListener("change", async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    $("#importText").value = await file.text();
+    resetImportPlan();
+  });
+  for (const id of ["#importText", "#importObject"]) $(id)?.addEventListener("input", resetImportPlan);
+  $("#importOperation")?.addEventListener("change", resetImportPlan);
+  $("#importRead")?.addEventListener("click", () => readImport());
+  $("#importRun")?.addEventListener("click", () => runImport());
+  $("#importStop")?.addEventListener("click", () => {
+    if (state.importJob) state.importJob.stop = true;
+    $("#importStop").disabled = true;
+  });
+  $("#importResults")?.addEventListener("click", () => {
+    const job = state.importJob;
+    if (job?.results) {
+      downloadTextFile(
+        `${defaultExportBasename(`import-${job.sobject}`)}.csv`,
+        tableToCsv(resultsTable(job.headers, job.rows, job.results)),
+        "text/csv;charset=utf-8"
+      );
+    }
+  });
+}
+
+/** Any change to the inputs throws the old column matching away, so it can't be sent by mistake. */
+function resetImportPlan() {
+  if (state.importJob?.running) return;
+  state.importJob = null;
+  $("#importPlan").classList.add("hidden");
+  $("#importProblems").replaceChildren();
+  setQueryStatus($("#importStatus"), "");
+}
+
+function showImportProblems(problems) {
+  const items = problems.slice(0, 10).map((p) => {
+    const li = document.createElement("li");
+    li.textContent = `Row ${p.row + 1}: ${p.error}`;
+    return li;
+  });
+  if (problems.length > 10) {
+    const li = document.createElement("li");
+    li.textContent = `${problems.length - 10} more in the results CSV`;
+    items.push(li);
+  }
+  $("#importProblems").replaceChildren(...items);
+}
+
+async function readImport() {
+  if (state.importJob?.running) return;
+  resetImportPlan();
+  const status = $("#importStatus");
+  try {
+    const { headers, rows } = parseCsv($("#importText").value);
+    const wanted = $("#importObject").value.trim();
+    if (!wanted) throw new Error("Enter the object, for example Account.");
+    setQueryStatus(status, `Reading ${wanted} fields…`, "busy");
+    const tabUrl = await requireTabUrl();
+    const org = state.org;
+    const res = await send("describeSObject", { tabUrl, sobject: wanted, apiVersion: apiVersion() });
+    if (!res.ok) throw new Error(res.error);
+    const operation = $("#importOperation").value;
+    const fields = importableFields(res.result, operation);
+    const mapping = autoMap(headers, fields);
+    state.importJob = { headers, rows, fields, mapping, operation, sobject: res.result.name, tabUrl, org, results: null, running: false, stop: false };
+
+    const keys = externalIdFields(res.result).filter((f) => fields.some((x) => x.name === f.name));
+    if (operation === "upsert" && !keys.length) throw new Error(`${res.result.name} has no external ID field you can write to, so it can't be upserted.`);
+    keys.sort((a, b) => Number(Boolean(b.externalId)) - Number(Boolean(a.externalId)));
+    $("#importExternal").replaceChildren(
+      new Option("Choose the field that identifies each record", ""),
+      ...keys.map((f) => new Option(`${f.label} (${f.name})${f.externalId ? "" : " · not an external ID"}`, f.name))
+    );
+    $("#importExternal").value = defaultUpsertKey(keys, mapping);
+    $("#importExternalWrap").classList.toggle("hidden", operation !== "upsert");
+    $("#importBlanksWrap").classList.toggle("hidden", operation === "insert");
+    $("#importBlanks").checked = false;
+
+    const sorted = [...fields].sort((a, b) => a.label.localeCompare(b.label));
+    $("#importMap").replaceChildren(
+      ...headers.map((header, col) => {
+        const tr = document.createElement("tr");
+        const name = document.createElement("td");
+        name.textContent = header || `(column ${col + 1})`;
+        const sample = document.createElement("td");
+        sample.textContent = rows[0][col] ?? "";
+        const pick = document.createElement("td");
+        const select = document.createElement("select");
+        select.className = "select";
+        select.setAttribute("aria-label", `Salesforce field for ${header}`);
+        select.append(new Option("Skip this column", ""), ...sorted.map((f) => new Option(`${f.label} (${f.name})`, f.name)));
+        select.value = mapping[col];
+        select.addEventListener("change", () => { mapping[col] = select.value; });
+        pick.append(select);
+        tr.append(name, sample, pick);
+        return tr;
+      })
+    );
+    $("#importTarget").textContent = `${rows.length} row${rows.length === 1 ? "" : "s"} for ${res.result.name} in ${org.hostname} (${org.envLabel})`;
+    $("#importRun").textContent = `${operation[0].toUpperCase()}${operation.slice(1)} ${rows.length} row${rows.length === 1 ? "" : "s"}`;
+    $("#importRun").disabled = false;
+    $("#importResults").classList.add("hidden");
+    $("#importPlan").classList.remove("hidden");
+    const matched = mapping.filter(Boolean).length;
+    setQueryStatus(status, `Matched ${matched} of ${headers.length} columns. Check them, then import.`, "ok");
+  } catch (e) {
+    resetImportPlan();
+    setQueryStatus(status, e.message || String(e), "error");
+  }
+}
+
+async function runImport() {
+  const job = state.importJob;
+  if (!job || job.running || job.results) return;
+  const status = $("#importStatus");
+  const externalId = job.operation === "upsert" ? $("#importExternal").value : "";
+  let plan;
+  try {
+    plan = buildImport({ ...job, externalId, clearBlanks: $("#importBlanks").checked });
+  } catch (e) {
+    setQueryStatus(status, e.message, "error");
+    return;
+  }
+  showImportProblems(plan.problems);
+  if (!plan.records.length) {
+    setQueryStatus(status, "No row can be sent. Fix the problems below, then match the columns again.", "error");
+    return;
+  }
+  const skipped = plan.problems.length ? `\n${plan.problems.length} row(s) with problems will be skipped.` : "";
+  if (!confirmInOrg(job.org, `${job.operation[0].toUpperCase()}${job.operation.slice(1)} ${plan.records.length} ${job.sobject} record(s)${externalId ? `, matched on ${externalId}` : ""}?${skipped}\nThis cannot be undone from OrgKit.`)) {
+    setQueryStatus(status, "Canceled. Nothing was sent.");
+    return;
+  }
+
+  job.running = true;
+  job.stop = false;
+  job.results = [];
+  for (const p of plan.problems) job.results[p.row] = { status: "Skipped", error: p.error };
+  const inputs = document.querySelectorAll("#view-data-import input, #view-data-import select, #view-data-import textarea, #importRead, #importRun");
+  inputs.forEach((el) => { el.disabled = true; });
+  $("#importStop").classList.remove("hidden");
+  $("#importStop").disabled = false;
+  let sent = 0;
+  let saved = 0;
+  let failure = "";
+  for (const batch of toBatches(plan.records)) {
+    if (job.stop) break;
+    setQueryStatus(status, `Sending ${sent + 1} to ${sent + batch.length} of ${plan.records.length}…`, "busy");
+    try {
+      const res = await send("importBatch", {
+        tabUrl: job.tabUrl,
+        sobject: job.sobject,
+        operation: job.operation,
+        externalId,
+        records: batch.map((b) => b.record),
+        apiVersion: apiVersion()
+      });
+      if (!res?.ok) throw new Error(res?.error || "No answer from OrgKit");
+      if (!Array.isArray(res.result) || res.result.length !== batch.length) throw new Error("Salesforce sent an unexpected answer");
+      res.result.forEach((r, i) => {
+        if (r.success) saved += 1;
+        job.results[batch[i].row] = r.success
+          ? { status: job.operation === "upsert" ? (r.created ? "Created" : "Updated") : job.operation === "insert" ? "Created" : "Updated", id: r.id }
+          : { status: "Failed", id: r.id, error: describeSaveErrors(r.errors) };
+      });
+      sent += batch.length;
+    } catch (e) {
+      // The connection may have dropped after Salesforce saved the rows, so never call these "failed".
+      failure = e.message || String(e);
+      for (const b of batch) job.results[b.row] = { status: "Unknown", error: `${failure}. Check these records before sending them again.` };
+      break;
+    }
+  }
+  job.running = false;
+  inputs.forEach((el) => { el.disabled = false; });
+  $("#importRun").disabled = true;
+  $("#importStop").classList.add("hidden");
+  $("#importResults").classList.remove("hidden");
+  const failed = job.results.map((r, row) => ({ ...r, row })).filter((r) => r?.error);
+  showImportProblems(failed);
+  const unsent = plan.records.length - sent;
+  const parts = [`${saved} saved`, `${sent - saved} rejected by Salesforce`];
+  if (plan.problems.length) parts.push(`${plan.problems.length} skipped`);
+  if (failure) parts.push(`stopped by an error with ${unsent} rows unconfirmed or not sent: ${failure}`);
+  else if (unsent) parts.push(`${unsent} not sent because you stopped`);
+  setQueryStatus(status, `${parts.join(", ")}. Download the results CSV for every row.`, saved === job.rows.length ? "ok" : "error");
+}
+
+const REST_HISTORY_KEY = "orgkitRestHistory";
+
+function bindRestExplorer() {
+  const method = $("#restMethod");
+  const template = $("#restTemplate");
+  if (!method || !template) return;
+  method.append(...REST_METHODS.map((m) => new Option(m, m)));
+  template.append(...REST_TEMPLATES.map((t, i) => new Option(t.label, String(i))));
+  const applyTemplate = () => {
+    method.value = "GET";
+    $("#restPath").value = REST_TEMPLATES[Number(template.value)].path.replace("{version}", apiVersion());
+    syncBody();
+  };
+  const syncBody = () => $("#restBodyWrap").classList.toggle("hidden", method.value === "GET" || method.value === "DELETE");
+  template.addEventListener("change", applyTemplate);
+  method.addEventListener("change", syncBody);
+  $("#restSend").addEventListener("click", () => sendRestRequest());
+  $("#restPath").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") sendRestRequest();
+  });
+  $("#restCopy").addEventListener("click", async () => {
+    await copyText($("#restOut").textContent);
+    setQueryStatus($("#restStatus"), "Copied the response.", "ok");
+  });
+  applyTemplate();
+  chrome.storage.local.get({ [REST_HISTORY_KEY]: [] }).then((data) => fillRestHistory(data[REST_HISTORY_KEY])).catch(() => {});
+}
+
+function fillRestHistory(paths) {
+  $("#restHistory").replaceChildren(...paths.map((p) => new Option(p, p)));
+}
+
+async function sendRestRequest() {
+  const status = $("#restStatus");
+  const out = $("#restOut");
+  const btn = $("#restSend");
+  if (btn.disabled) return;
+  const method = $("#restMethod").value;
+  const path = $("#restPath").value.trim();
+  const body = $("#restBody").value;
+  btn.disabled = true;
+  try {
+    const tabUrl = await requireTabUrl();
+    const org = state.org;
+    resolveRestUrl("https://check.invalid", path);
+    assertRestBody(method, body);
+    if (method !== "GET" && !confirmInOrg(org, `Send ${method} ${path}?\n\nThis can change data or setup.`)) {
+      setQueryStatus(status, "Canceled. Nothing was sent.");
+      return;
+    }
+    setQueryStatus(status, "Sending…", "busy");
+    out.classList.add("hidden");
+    $("#restCopy").classList.add("hidden");
+    const res = await send("restRequest", { tabUrl, method, path, body });
+    if (!res.ok) throw new Error(res.error);
+    const { text, ms, ok } = res.result;
+    let shown = text;
+    try {
+      shown = JSON.stringify(JSON.parse(text), null, 2);
+    } catch {
+      /* not JSON */
+    }
+    out.textContent = shown || "(empty response)";
+    out.classList.remove("hidden");
+    $("#restCopy").classList.toggle("hidden", !text);
+    setQueryStatus(status, `Status ${res.result.status} in ${ms} ms from ${org?.hostname || "this org"}`, ok ? "ok" : "error");
+    // Addresses only. Bodies and responses are never stored.
+    const data = await chrome.storage.local.get({ [REST_HISTORY_KEY]: [] });
+    const history = [path, ...data[REST_HISTORY_KEY].filter((p) => p !== path)].slice(0, 20);
+    await chrome.storage.local.set({ [REST_HISTORY_KEY]: history });
+    fillRestHistory(history);
+  } catch (e) {
+    setQueryStatus(status, e.message || String(e), "error");
+  } finally {
+    btn.disabled = false;
+  }
 }
 
 function send(type, payload = {}) {

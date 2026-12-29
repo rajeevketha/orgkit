@@ -4,32 +4,16 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>OrgKit</title>
-  <link rel="icon" type="image/png" sizes="32x32" href="../icons/orgkit-32.png?v=1.12.1" />
-  <link rel="icon" type="image/png" sizes="48x48" href="../icons/orgkit-48.png?v=1.12.1" />
-  <link rel="shortcut icon" href="../icons/orgkit-32.png?v=1.12.1" />
+  <link rel="icon" type="image/png" sizes="32x32" href="../icons/orgkit-32.png?v=1.14.1" />
+  <link rel="icon" type="image/png" sizes="48x48" href="../icons/orgkit-48.png?v=1.14.1" />
+  <link rel="shortcut icon" href="../icons/orgkit-32.png?v=1.14.1" />
   <link rel="stylesheet" href="app.css" />
-  <script>
-    (function setOrgKitFavicon() {
-      var href = "../icons/orgkit-32.png?v=1.12.1";
-      try {
-        if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.getURL) {
-          href = chrome.runtime.getURL("icons/orgkit-32.png") + "?v=1.12.1";
-        }
-      } catch (e) {}
-      document.querySelectorAll("link[rel*='icon']").forEach(function (el) { el.remove(); });
-      var link = document.createElement("link");
-      link.rel = "icon";
-      link.type = "image/png";
-      link.href = href;
-      document.head.appendChild(link);
-    })();
-  </script>
 </head>
 <body>
   <header class="header">
     <button type="button" class="icon-btn hidden" id="backBtn" title="Home">←</button>
     <button type="button" class="brand brand-home" data-open="home" title="Home">
-      <img class="brand-mark" src="../icons/orgkit-32.png?v=1.12.1" alt="" width="32" height="32" />
+      <img class="brand-mark" src="../icons/orgkit-32.png?v=1.14.1" alt="" width="32" height="32" />
       <span>OrgKit</span>
     </button>
     <nav class="app-nav" aria-label="OrgKit">
@@ -62,8 +46,8 @@
       <div>
         <p class="home-kicker">Updated on this computer</p>
         <p>
-          Chrome updated OrgKit in place. Same extension — do not install a second copy.
-          New look: dark theme and the K mark. Query, Schema, Compare, and Apex are unchanged.
+          Queries now suggest fields, lookups and picklist values in WHERE, ORDER BY and GROUP BY, and you can search
+          and sort the results. New under More: CSV import and a REST explorer. Production is marked in red.
         </p>
       </div>
       <button type="button" class="btn" id="whatsNewDismiss">Got it</button>
@@ -168,9 +152,6 @@
       <div class="util-row">
         <button type="button" class="btn" data-open="links">Setup links</button>
         <button type="button" class="btn" data-open="favs">Favorites</button>
-        <button type="button" class="btn" data-open="ids">Record / ID</button>
-        <button type="button" class="btn" data-open="flow-clean">Inactive flow versions</button>
-        <button type="button" class="btn" data-open="package">package.xml</button>
       </div>
     </div>
   </section>
@@ -209,10 +190,16 @@
     <div id="nlQueryPanel" class="query-panel hidden" data-query-panel="nl">
       <div class="query-toolbar">
         <span class="query-meta" data-query-meta></span>
+        <button type="button" class="btn hidden" data-more="one">Load more</button>
+        <button type="button" class="btn hidden" data-more="all">Load all rows</button>
         <button type="button" class="btn" data-export="sheets">Copy for Sheets</button>
         <button type="button" class="btn" data-export="excel">Export Excel</button>
         <button type="button" class="btn ghost" data-export="csv">CSV</button>
         <button type="button" class="btn ghost" data-export="json">JSON</button>
+      </div>
+      <div class="query-search">
+        <input type="search" class="input grow" data-query-search placeholder="Search these results" aria-label="Search these results" autocomplete="off" />
+        <select class="select" data-query-column aria-label="Column to search"></select>
       </div>
       <div class="query-table-wrap" data-query-table></div>
     </div>
@@ -624,8 +611,9 @@
       />
       <datalist id="soqlObjectList"></datalist>
       <button type="button" class="btn" id="soqlLoadFields" title="Load fields for autocomplete">Load fields</button>
+      <button type="button" class="btn" id="soqlAllFields" title="Add every field to the SELECT list (Ctrl+Space in the editor)">Add all fields</button>
     </div>
-    <p class="hint" id="soqlAssistHint">Field suggestions appear as you type. Standard mode includes custom objects (__c) and custom metadata (__mdt). Use Tooling for metadata entities.</p>
+    <p class="hint" id="soqlAssistHint">Fields, lookups and picklist values are suggested as you type, in every part of the query. Ctrl+Enter (or ⌘+Enter) runs it. Standard mode includes custom objects (__c) and custom metadata (__mdt). Use Tooling for metadata entities.</p>
     <label class="label" for="soqlInput">SOQL</label>
     <div class="soql-editor">
       <textarea id="soqlInput" class="textarea" rows="5" placeholder="SELECT Id, Name FROM MyObject__c LIMIT 10" spellcheck="false"></textarea>
@@ -642,10 +630,16 @@
     <div id="soqlQueryPanel" class="query-panel hidden" data-query-panel="soql">
       <div class="query-toolbar">
         <span class="query-meta" data-query-meta></span>
+        <button type="button" class="btn hidden" data-more="one">Load more</button>
+        <button type="button" class="btn hidden" data-more="all">Load all rows</button>
         <button type="button" class="btn" data-export="sheets">Copy for Sheets</button>
         <button type="button" class="btn" data-export="excel">Export Excel</button>
         <button type="button" class="btn ghost" data-export="csv">CSV</button>
         <button type="button" class="btn ghost" data-export="json">JSON</button>
+      </div>
+      <div class="query-search">
+        <input type="search" class="input grow" data-query-search placeholder="Search these results" aria-label="Search these results" autocomplete="off" />
+        <select class="select" data-query-column aria-label="Column to search"></select>
       </div>
       <div class="query-table-wrap" data-query-table></div>
     </div>
@@ -658,6 +652,74 @@
   </section>
 
   <!-- FEATURE: Anonymous Apex -->
+  <section id="view-data-import" class="view">
+    <p class="lede">Insert, update, or upsert records from a CSV file. Nothing is sent until you confirm.</p>
+    <div class="import-grid">
+      <div>
+        <label class="label" for="importObject">Object</label>
+        <input type="text" id="importObject" class="input" list="describeObjectList" placeholder="Account" autocomplete="off" spellcheck="false" />
+      </div>
+      <div>
+        <label class="label" for="importOperation">What to do</label>
+        <select id="importOperation" class="select">
+          <option value="insert">Insert new records</option>
+          <option value="update">Update by Id</option>
+          <option value="upsert">Upsert by external ID</option>
+        </select>
+      </div>
+      <div>
+        <label class="label" for="importFile">CSV file</label>
+        <input type="file" id="importFile" class="input" accept=".csv,.tsv,.txt,text/csv" />
+      </div>
+    </div>
+    <label class="label" for="importText">Or paste rows, with column names on the first line</label>
+    <textarea id="importText" class="textarea" rows="5" placeholder="Name,Industry" spellcheck="false"></textarea>
+    <div class="row wrap">
+      <button type="button" class="btn primary" id="importRead">Match columns</button>
+    </div>
+    <div id="importPlan" class="hidden">
+      <p class="import-target" id="importTarget"></p>
+      <div id="importExternalWrap" class="hidden">
+        <label class="label" for="importExternal">External ID field</label>
+        <select id="importExternal" class="select block-select"></select>
+      </div>
+      <div class="import-map-wrap">
+        <table class="import-map">
+          <thead><tr><th>Column in file</th><th>First value</th><th>Salesforce field</th></tr></thead>
+          <tbody id="importMap"></tbody>
+        </table>
+      </div>
+      <label class="import-check" id="importBlanksWrap"><input type="checkbox" id="importBlanks" /> Blank cells clear the field in Salesforce (off: blanks are ignored)</label>
+      <div class="row wrap">
+        <button type="button" class="btn primary" id="importRun">Import</button>
+        <button type="button" class="btn hidden" id="importStop">Stop after this batch</button>
+        <button type="button" class="btn hidden" id="importResults">Download results CSV</button>
+      </div>
+    </div>
+    <div id="importStatus" class="query-status" role="status"></div>
+    <ul id="importProblems" class="import-problems"></ul>
+  </section>
+
+  <section id="view-rest" class="view">
+    <p class="lede">Call any REST address in this org with the session you already have.</p>
+    <label class="label" for="restTemplate">Start from</label>
+    <select id="restTemplate" class="select block-select"></select>
+    <label class="label" for="restPath">Request</label>
+    <div class="rest-bar">
+      <select id="restMethod" class="select" aria-label="Method"></select>
+      <input type="text" id="restPath" class="input" list="restHistory" spellcheck="false" autocomplete="off" />
+      <button type="button" class="btn primary" id="restSend">Send</button>
+    </div>
+    <datalist id="restHistory"></datalist>
+    <div id="restBodyWrap" class="hidden">
+      <label class="label" for="restBody">JSON body</label>
+      <textarea id="restBody" class="textarea" rows="6" spellcheck="false"></textarea>
+    </div>
+    <div id="restStatus" class="query-status" role="status"></div>
+    <pre id="restOut" class="result rest-out hidden"></pre>
+    <div class="row wrap"><button type="button" class="btn hidden" id="restCopy">Copy response</button></div>
+  </section>
+
   <section id="view-anon-apex" class="view">
     <p class="hint">
       Runs Apex with your current org session via Tooling <code>executeAnonymous</code>.

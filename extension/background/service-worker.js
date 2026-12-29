@@ -7,8 +7,11 @@ import {
   toSalesforceLightningHost,
   apiBaseCandidatesForCookieHost,
   sameOrgAffinity,
+  migrateApiVersion,
   DEFAULT_API_VERSION
 } from "../lib/salesforce.js";
+import { REST_METHODS, resolveRestUrl, assertRestBody } from "../lib/rest-request.js";
+import { IMPORT_BATCH } from "../lib/data-import.js";
 import { METADATA_SEARCH_TYPES } from "../lib/metadata-open.js";
 import { PACKAGE_TYPES } from "../lib/package-xml.js";
 import {
@@ -69,6 +72,9 @@ chrome.runtime.onInstalled.addListener((details) => {
         data.showToolbar = true;
         data.launcherMinimized = true;
       }
+      if (details.reason === "update") {
+        data.apiVersion = migrateApiVersion(data.apiVersion, details.previousVersion);
+      }
       chrome.storage.sync.set(data);
     }
   );
@@ -86,6 +92,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     getOrgSession: () => getOrgSession(message.tabUrl || sender.tab?.url),
     runSoql: () => runSoql(message.tabUrl, message.query, message.apiVersion),
     toolingQuery: () => toolingQuery(message.tabUrl, message.query, message.apiVersion),
+    queryMore: () => queryMore(message.tabUrl, message.nextRecordsUrl),
+    listApiVersions: () => listApiVersions(message.tabUrl),
+    importBatch: () => importBatch(message.tabUrl, message),
+    restRequest: () => restRequest(message.tabUrl, message),
     restGet: () => restGet(message.tabUrl, message.path, message.apiVersion),
     describeGlobal: () => describeGlobal(message.tabUrl, message.apiVersion, message.tooling),
     describeSObject: () =>
@@ -202,8 +212,7 @@ async function resolveTabFromPreference(preferredOrgKey, preferredTabUrl) {
         org.apiBase === key ||
         org.hostname === key ||
         org.myDomain === key ||
-        sameOrgAffinity(org.hostname || t.url, key) ||
-        String(t.url).includes(key)
+        sameOrgAffinity(org.hostname || t.url, key)
       ) {
         return t;
       }
@@ -519,24 +528,31 @@ const SESSION_CACHE_TTL_MS = 45_000;
 /** @type {Map<string, { at: number, result: object }>} */
 const sessionCache = new Map();
 
-function sessionCacheKey(org, strict) {
-  return `${strict ? "s" : "n"}|${org?.hostname || ""}|${org?.apiBase || ""}`;
+function sessionCacheKey(org) {
+  return `${org?.hostname || ""}|${org?.apiBase || ""}`;
 }
 
-function rememberSession(org, strict, result) {
-  if (!org || !result?.sid) return;
-  sessionCache.set(sessionCacheKey(org, strict), { at: Date.now(), result });
+function rememberSession(org, result) {
+  // Without userInfo Salesforce has not confirmed the session, so ask again next time.
+  if (!org || !result?.sid || !result.userInfo) return;
+  sessionCache.set(sessionCacheKey(org), { at: Date.now(), result });
 }
 
-async function getSessionForOrg(org, { strict = false } = {}) {
+// Signing in or out anywhere makes the remembered sessions doubtful.
+chrome.cookies.onChanged.addListener(({ cookie }) => {
+  if (cookie.name === "sid") sessionCache.clear();
+});
+
+/** The session of this org, or none. Never another org's: OrgKit must run where its banner says. */
+async function getSessionForOrg(org) {
   if (!org) throw new Error("Missing org");
-  const key = sessionCacheKey(org, strict);
+  const key = sessionCacheKey(org);
   const hit = sessionCache.get(key);
   if (hit && Date.now() - hit.at < SESSION_CACHE_TTL_MS) {
     return hit.result;
   }
-  const result = await getSessionForOrgUncached(org, { strict });
-  rememberSession(org, strict, result);
+  const result = await getSessionForOrgUncached(org);
+  rememberSession(org, result);
   return result;
 }
 
@@ -553,7 +569,7 @@ async function probeUserInfo(apiBase, sid) {
   }
 }
 
-async function getSessionForOrgUncached(org, { strict = false } = {}) {
+async function getSessionForOrgUncached(org) {
   // Prefer my.salesforce.com / pod salesforce.com sid for REST/Tooling.
   // Lightning/setup sids are host-scoped — they fail against a rewritten
   // *.my.salesforce.com apiBase ("Session expired or invalid"). That failure
@@ -602,12 +618,6 @@ async function getSessionForOrgUncached(org, { strict = false } = {}) {
       const affinityMatches = ranked.filter((c) => sameOrgAffinity(org.hostname, c.domain));
       for (const match of affinityMatches) {
         if (match?.value) pushCandidate(String(match.domain || "").replace(/^\./, ""), match.value);
-      }
-      // Non-strict single-org UX: if affinity found nothing, allow top Salesforce sids.
-      if (!candidates.length && !strict) {
-        for (const match of ranked.slice(0, 3)) {
-          if (match?.value) pushCandidate(String(match.domain || "").replace(/^\./, ""), match.value);
-        }
       }
     } catch {
       /* ignore cookie enumeration failures */
@@ -1546,7 +1556,7 @@ async function getOrgSessionStrict(tabUrl) {
     throw new Error("Not a Salesforce tab");
   }
   const org = parseOrgFromUrl(tabUrl);
-  const session = await getSessionForOrg(org, { strict: true });
+  const session = await getSessionForOrg(org);
   return { org, session };
 }
 
@@ -1596,7 +1606,7 @@ async function listSalesforceSidCookies() {
 
 async function requireSession(tabUrl) {
   const { org, session } = await getOrgSession(tabUrl);
-  if (!session?.sid) throw new Error("No Salesforce session cookie found. Open a logged-in Salesforce tab.");
+  if (!session?.sid) throw new Error(`You're not signed in to ${org.hostname}. Sign in to it in Chrome, or pick another org under Active session.`);
   return { org, session };
 }
 
@@ -1615,6 +1625,67 @@ async function toolingQuery(tabUrl, query, apiVersion = DEFAULT_API_VERSION) {
   await ensureHostFetchAllowed(session.apiBase);
   const url = restUrl(session.apiBase, `/tooling/query?q=${encodeURIComponent(query.trim())}`, apiVersion);
   return sfFetchUrl(url, session.sid);
+}
+
+/** Next page of a query. Salesforce hands out the path, so only accept that shape. */
+async function queryMore(tabUrl, nextRecordsUrl) {
+  const path = String(nextRecordsUrl || "");
+  if (!/^\/services\/data\/v\d+\.\d+\/(tooling\/)?query\/[A-Za-z0-9-]+$/.test(path)) {
+    throw new Error("Unexpected next-page address. Run the query again.");
+  }
+  const { session } = await requireSession(tabUrl);
+  await ensureHostFetchAllowed(session.apiBase);
+  return sfFetchUrl(`${session.apiBase}${path}`, session.sid);
+}
+
+async function listApiVersions(tabUrl) {
+  const { session } = await requireSession(tabUrl);
+  return sfFetchUrl(`${session.apiBase}/services/data/`, session.sid);
+}
+
+/** One sObject Collections call. Rows succeed or fail on their own (allOrNone is off). */
+async function importBatch(tabUrl, { sobject, operation, externalId, records, apiVersion = DEFAULT_API_VERSION }) {
+  const type = assertSObjectName(sobject);
+  if (!Array.isArray(records) || !records.length || records.length > IMPORT_BATCH) {
+    throw new Error(`Send between 1 and ${IMPORT_BATCH} records at a time.`);
+  }
+  if (!["insert", "update", "upsert"].includes(operation)) throw new Error("Unknown import operation.");
+  const { session } = await requireSession(tabUrl);
+  await ensureHostFetchAllowed(session.apiBase);
+  const path = operation === "upsert"
+    ? `/composite/sobjects/${type}/${assertSObjectName(externalId)}`
+    : "/composite/sobjects";
+  return sfFetchUrl(restUrl(session.apiBase, path, apiVersion), session.sid, {
+    method: operation === "insert" ? "POST" : "PATCH",
+    body: { allOrNone: false, records: records.map((r) => ({ ...r, attributes: { type } })) }
+  });
+}
+
+/** REST explorer: returns the status and body as they are, including Salesforce errors. */
+async function restRequest(tabUrl, { method, path, body }) {
+  if (!REST_METHODS.includes(method)) throw new Error("Unknown method.");
+  const { session } = await requireSession(tabUrl);
+  await ensureHostFetchAllowed(session.apiBase);
+  const url = resolveRestUrl(session.apiBase, path);
+  const payload = assertRestBody(method, body);
+  const started = Date.now();
+  let res;
+  try {
+    res = await fetch(url, {
+      method,
+      headers: {
+        Authorization: `Bearer ${session.sid}`,
+        Accept: "application/json",
+        ...(payload ? { "Content-Type": "application/json" } : {})
+      },
+      body: payload || undefined,
+      credentials: "omit",
+      redirect: "error"
+    });
+  } catch (e) {
+    throw new Error(networkBlockedMessage(url, e));
+  }
+  return { status: res.status, ok: res.ok, text: await res.text(), ms: Date.now() - started };
 }
 
 async function restGet(tabUrl, path, apiVersion = DEFAULT_API_VERSION) {

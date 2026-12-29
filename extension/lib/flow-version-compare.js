@@ -78,7 +78,7 @@ export function buildFlowVersionsQuery(apiName) {
   const { developerName, apiName: raw } = splitFlowApiName(name);
   const names = [...new Set([developerName, raw].filter(Boolean))];
   const inList = names.map(soqlQuoted).join(", ");
-  return `SELECT Id, MasterLabel, Status, VersionNumber, ProcessType, LastModifiedDate, NamespacePrefix, Definition.DeveloperName, Definition.MasterLabel FROM Flow WHERE Definition.DeveloperName IN (${inList}) ORDER BY VersionNumber DESC`;
+  return `SELECT Id, MasterLabel, Status, VersionNumber, ProcessType, LastModifiedDate, Definition.DeveloperName, Definition.MasterLabel FROM Flow WHERE Definition.DeveloperName IN (${inList}) ORDER BY VersionNumber DESC`;
 }
 
 export function buildFlowDefinitionSearchQuery(needle) {

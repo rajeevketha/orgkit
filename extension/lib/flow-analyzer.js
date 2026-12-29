@@ -27,7 +27,9 @@ export function analyzeFlow(input) {
   for (const flow of flows) {
     const name = flow.ApiName || flow.DeveloperName || flow.FullName || flow.MasterLabel || flow.Id || "Flow";
     const status = flow.Status || flow.ManageableState || "";
-    if (/Active/i.test(status)) stats.active += 1;
+    // FlowDefinitionView has IsActive; flow versions have Status ("Active", "Inactive", "Draft").
+    const isActive = typeof flow.IsActive === "boolean" ? flow.IsActive : /^Active$/i.test(status);
+    if (isActive) stats.active += 1;
     else stats.draft += 1;
 
     const blob = JSON.stringify(flow);
@@ -60,12 +62,12 @@ export function analyzeFlow(input) {
       });
     }
 
-    if (/AutomatedProcess|Workflow|ActionEmail/i.test(blob) && /Active/i.test(status)) {
+    if (/AutomatedProcess|Workflow|ActionEmail/i.test(blob) && isActive) {
       findings.push({
         severity: "info",
         flow: label,
         rule: "Active automation",
-        detail: `Status: ${status}`
+        detail: `Status: ${status || "Active"}`
       });
     }
 
@@ -94,7 +96,15 @@ export function analyzeFlow(input) {
     }
   }
 
-  if (!findings.length && flows.length) {
+  const listedOnly = flows.length && flows.every((f) => !f.Metadata && !f.start && !f.recordCreates && !f.recordUpdates && !f.recordLookups);
+  if (!findings.some((f) => f.severity !== "info") && listedOnly) {
+    findings.unshift({
+      severity: "info",
+      flow: "—",
+      rule: "Contents not scanned",
+      detail: "Only each flow's name and status were read. Paste a flow's JSON or XML to check what is inside it."
+    });
+  } else if (!findings.length && flows.length) {
     findings.push({
       severity: "info",
       flow: "—",
