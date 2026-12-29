@@ -92,8 +92,14 @@ import {
   getTokenAtCursor,
   filterApiNames,
   applySuggestion,
-  isValidSObjectName
+  isValidSObjectName,
+  assistDescribe,
+  fieldChoices,
+  valueChoices,
+  insertAllFields,
+  POLYMORPHIC_FIELDS
 } from "../lib/soql-assist.js";
+import { searchTerms, viewRows } from "../lib/query-view.js";
 import {
   isSalesforceId,
   isCustomMetadataType,
@@ -206,6 +212,8 @@ const state = {
     soql: null,
     nl: null
   },
+  /** Search and sort applied to each result: { search, column, sortBy, descending } */
+  queryViews: { soql: {}, nl: {} },
   recordEditor: {
     open: false,
     key: null,
@@ -253,12 +261,12 @@ const state = {
   soqlAssist: {
     mode: "rest",
     objectNames: [],
-    fieldsByKey: {},
+    describes: {},
     activeObject: null,
     suggestions: [],
     activeIndex: 0,
     token: null,
-    loadSeq: 0,
+    refreshSeq: 0,
     suppressSuggest: false,
     suggestTimer: null
   },
@@ -865,7 +873,29 @@ function bindUtilityActions() {
 
 function bindQueryExportPanel(panel, key, statusEl) {
   if (!panel) return;
+  let timer = null;
+  const onSearch = () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      const view = state.queryViews[key];
+      view.search = panel.querySelector("[data-query-search]").value;
+      view.column = panel.querySelector("[data-query-column]").value;
+      drawQueryTable(panel, statusEl, key);
+    }, 150);
+  };
+  panel.querySelector("[data-query-search]")?.addEventListener("input", onSearch);
+  panel.querySelector("[data-query-column]")?.addEventListener("change", onSearch);
   panel.addEventListener("click", async (e) => {
+    const sort = e.target.closest("[data-sort]");
+    if (sort) {
+      const view = state.queryViews[key];
+      const name = sort.dataset.sort;
+      if (view.sortBy !== name) Object.assign(view, { sortBy: name, descending: false });
+      else if (!view.descending) view.descending = true;
+      else Object.assign(view, { sortBy: "", descending: false });
+      drawQueryTable(panel, statusEl, key);
+      return;
+    }
     const more = e.target.closest("[data-more]");
     if (more) {
       await loadMoreRows(panel, key, statusEl, more.dataset.more === "all");
@@ -873,17 +903,34 @@ function bindQueryExportPanel(panel, key, statusEl) {
     }
     const btn = e.target.closest("[data-export]");
     if (!btn) return;
-    const table = state.lastQueryTables[key];
-    const json = state.lastQueryJson[key] || "";
+    const { table, json, filtered } = shownResult(key);
     try {
       await handleQueryExport(btn.dataset.export, table, json, statusEl);
-      if (table?.done === false && statusEl) {
+      if (filtered && statusEl) {
+        statusEl.textContent += ` Only the ${table.recordCount} rows that match your search are included.`;
+      } else if (table?.done === false && statusEl) {
         statusEl.textContent += ` Only the ${table.recordCount} loaded rows of ${table.totalSize} are included. Use Load all rows first for the rest.`;
       }
     } catch (err) {
       if (statusEl) statusEl.textContent = err.message || String(err);
     }
   });
+}
+
+/** The rows as shown: searched and sorted. Exports use this, so what you see is what you get. */
+function shownResult(key) {
+  const table = state.lastQueryTables[key];
+  const json = state.lastQueryJson[key] || "";
+  const view = state.queryViews[key];
+  const filtered = searchTerms(view.search).length > 0;
+  if (!table || (!filtered && !view.sortBy)) return { table, json, filtered: false };
+  const order = viewRows(table, view);
+  const { records, queryResult } = state.lastQueryRecords[key];
+  return {
+    table: { ...table, rows: order.map((i) => table.rows[i]), recordCount: order.length },
+    json: JSON.stringify({ ...queryResult, records: order.map((i) => records[i]) }, null, 2),
+    filtered
+  };
 }
 
 async function handleQueryExport(kind, table, json, statusEl) {
@@ -943,9 +990,50 @@ function renderQueryResult(panel, statusEl, key, queryResult, soqlText = "", opt
 
   if (!panel) return;
   panel.classList.remove("hidden");
+  const columnSelect = panel.querySelector("[data-query-column]");
+  if (columnSelect) {
+    columnSelect.replaceChildren(new Option("All columns", ""), ...table.columns.map((c) => new Option(c, c)));
+    const view = state.queryViews[key];
+    if (!table.columns.includes(view.column)) view.column = "";
+    columnSelect.value = view.column;
+  }
+  drawQueryTable(panel, statusEl, key);
+}
+
+/** Shows `text`, marking the parts that match the search. */
+function fillCell(td, text, terms) {
+  const lower = terms.length ? text.toLowerCase() : "";
+  let at = 0;
+  while (terms.length) {
+    let next = -1;
+    let length = 0;
+    for (const t of terms) {
+      const i = lower.indexOf(t, at);
+      if (i >= 0 && (next < 0 || i < next)) [next, length] = [i, t.length];
+    }
+    if (next < 0) break;
+    const mark = document.createElement("mark");
+    mark.textContent = text.slice(next, next + length);
+    td.append(text.slice(at, next), mark);
+    at = next + length;
+  }
+  td.append(text.slice(at));
+}
+
+function drawQueryTable(panel, statusEl, key) {
+  const table = state.lastQueryTables[key];
+  if (!table) return;
+  const { records, sobjectType, tooling } = state.lastQueryRecords[key];
+  const view = state.queryViews[key];
+  const terms = searchTerms(view.search);
+  const order = viewRows(table, view);
   const meta = panel.querySelector("[data-query-meta]");
   const wrap = panel.querySelector("[data-query-table]");
-  if (meta) {
+  if (meta && terms.length) {
+    meta.textContent = `${order.length} of ${table.recordCount} loaded rows match${
+      table.done === false ? ` · ${table.totalSize - table.recordCount} more not loaded or searched` : ""
+    }${order.length > MAX_TABLE_ROWS ? ` · showing the first ${MAX_TABLE_ROWS}` : ""}`;
+  } else if (meta) {
     const more =
       (table.done === false ? " · more rows available" : "") +
       (table.recordCount > MAX_TABLE_ROWS ? ` · showing the first ${MAX_TABLE_ROWS}, exports include all loaded rows` : "");
@@ -966,6 +1054,14 @@ function renderQueryResult(panel, statusEl, key, queryResult, soqlText = "", opt
     return;
   }
 
+  if (!order.length) {
+    const empty = document.createElement("div");
+    empty.className = "query-empty";
+    empty.textContent = "No loaded rows match your search.";
+    wrap.appendChild(empty);
+    return;
+  }
+
   const idColIdx = table.columns.findIndex((c) => c === "Id");
   const tableEl = document.createElement("table");
   tableEl.className = "query-table";
@@ -976,15 +1072,23 @@ function renderQueryResult(panel, statusEl, key, queryResult, soqlText = "", opt
   headRow.appendChild(thAct);
   for (const col of table.columns) {
     const th = document.createElement("th");
-    th.textContent = col;
-    th.title = col;
+    const sorted = view.sortBy === col;
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "query-sort";
+    btn.dataset.sort = col;
+    btn.textContent = `${col}${sorted ? (view.descending ? " ↓" : " ↑") : ""}`;
+    btn.title = `Sort by ${col}`;
+    if (sorted) th.setAttribute("aria-sort", view.descending ? "descending" : "ascending");
+    th.appendChild(btn);
     headRow.appendChild(th);
   }
   thead.appendChild(headRow);
   tableEl.appendChild(thead);
 
   const tbody = document.createElement("tbody");
-  table.rows.slice(0, MAX_TABLE_ROWS).forEach((row, rowIdx) => {
+  order.slice(0, MAX_TABLE_ROWS).forEach((rowIdx) => {
+    const row = table.rows[rowIdx];
     const tr = document.createElement("tr");
     const record = records[rowIdx] || null;
     const recordId = extractRecordId(record, row, table.columns);
@@ -1048,7 +1152,7 @@ function renderQueryResult(panel, statusEl, key, queryResult, soqlText = "", opt
         });
         td.appendChild(a);
       } else {
-        td.textContent = cell;
+        fillCell(td, cell, !view.column || view.column === table.columns[colIdx] ? terms : []);
       }
       td.title = cell;
       tr.appendChild(td);
@@ -1129,7 +1233,10 @@ function clearQueryResult(panel, statusEl, key, message, kind = "info") {
   state.lastQueryTables[key] = null;
   state.lastQueryJson[key] = "";
   state.lastQueryRecords[key] = null;
+  state.queryViews[key] = {};
   if (panel) {
+    const search = panel.querySelector("[data-query-search]");
+    if (search) search.value = "";
     panel.classList.add("hidden");
     const wrap = panel.querySelector("[data-query-table]");
     if (wrap) wrap.replaceChildren();
@@ -1479,6 +1586,12 @@ async function switchActiveSession(orgKey) {
     state.schemaFieldMenu = null;
     hideSchemaFieldMenu();
     state.globalObjects = null;
+    // Objects and fields differ per org, so suggestions must not carry over.
+    state.soqlAssist.describes = {};
+    state.soqlAssist.objectNames = [];
+    state.soqlAssist.activeObject = null;
+    hideSoqlSuggest();
+    if ($("#view-soql-run")?.classList.contains("active")) ensureSoqlObjectList(true).catch(() => {});
     state.lastQueryTables = { soql: null, nl: null };
     state.lastQueryRecords = { soql: null, nl: null };
   }
@@ -5326,6 +5439,15 @@ function bindSoqlAssist() {
     }
   });
 
+  $("#soqlAllFields")?.addEventListener("click", addAllSoqlFields);
+  input.addEventListener("keydown", (e) => {
+    if (!(e.ctrlKey || e.metaKey) || (e.key !== "Enter" && e.code !== "Space")) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    if (e.key === "Enter") runSoqlManual();
+    else addAllSoqlFields();
+  });
+
   let timer = null;
   const schedule = () => {
     // User is typing again — allow suggestions to reopen.
@@ -5345,7 +5467,7 @@ function bindSoqlAssist() {
     schedule();
   });
   input.addEventListener("keyup", (e) => {
-    if (["ArrowDown", "ArrowUp", "Enter", "Tab", "Escape"].includes(e.key)) return;
+    if (["ArrowDown", "ArrowUp", "Enter", "Tab", "Escape", "Control", "Meta"].includes(e.key) || e.ctrlKey || e.metaKey) return;
     schedule();
   });
   input.addEventListener("keydown", onSoqlSuggestKeydown);
@@ -5433,40 +5555,104 @@ function fieldCacheKey(objectName) {
   return `${soqlApiMode()}:${objectName}`;
 }
 
+/** Fields and child relationships of one object, asked for once per object. */
+function loadAssistObject(objectName, force = false) {
+  const { describes, objectNames } = state.soqlAssist;
+  const key = fieldCacheKey(objectName.toLowerCase());
+  if (!force && describes[key]) return describes[key];
+  // Still typing the name: do not ask Salesforce for "Acc".
+  if (!force && objectNames.length && !objectNames.some((n) => n.toLowerCase() === objectName.toLowerCase())) {
+    return Promise.resolve(null);
+  }
+  const loading = (async () => {
+    await ensureSalesforceSiteAccess();
+    const res = await send("describeSObject", {
+      tabUrl: await requireTabUrl(),
+      sobject: objectName,
+      apiVersion: apiVersion(),
+      tooling: soqlApiMode() === "tooling"
+    });
+    if (!res.ok) throw new Error(res.error);
+    return assistDescribe(res.result);
+  })();
+  describes[key] = loading;
+  loading.catch(() => {
+    if (describes[key] === loading) delete describes[key];
+  });
+  return loading;
+}
+
 async function ensureSoqlFieldsForActiveObject(force = false) {
   const objectName = resolveSoqlObjectName();
   if (!objectName) return null;
-  const key = fieldCacheKey(objectName);
-  if (!force && state.soqlAssist.fieldsByKey[key]) {
-    state.soqlAssist.activeObject = objectName;
-    return state.soqlAssist.fieldsByKey[key];
-  }
-  const seq = ++state.soqlAssist.loadSeq;
   const hintEl = $("#soqlAssistHint");
-  if (hintEl) hintEl.textContent = `Loading fields for ${objectName}…`;
-  await ensureSalesforceSiteAccess();
-  const res = await send("describeSObject", {
-    tabUrl: await requireTabUrl(),
-    sobject: objectName,
-    apiVersion: apiVersion(),
-    tooling: soqlApiMode() === "tooling"
-  });
-  if (!res.ok) throw new Error(res.error);
-  if (seq !== state.soqlAssist.loadSeq) return null;
-  const fields = (res.result?.fields || []).map((f) => ({
-    name: f.name,
-    label: f.label,
-    type: f.type
-  }));
-  state.soqlAssist.fieldsByKey[key] = fields;
+  if (hintEl && state.soqlAssist.activeObject !== objectName) hintEl.textContent = `Loading fields for ${objectName}…`;
+  let info = null;
+  try {
+    info = await loadAssistObject(objectName, force);
+  } catch (e) {
+    if (hintEl && resolveSoqlObjectName() === objectName) hintEl.textContent = `Could not load fields for ${objectName}: ${e.message}`;
+    throw e;
+  }
+  if (resolveSoqlObjectName() !== objectName) return null;
+  if (!info) {
+    if (hintEl) hintEl.textContent = `${objectName} is not an object in this org.`;
+    return null;
+  }
   state.soqlAssist.activeObject = objectName;
   if ($("#soqlObjectHint") && !$("#soqlObjectHint").value) {
     $("#soqlObjectHint").value = objectName;
   }
   if (hintEl) {
-    hintEl.textContent = `${objectName} · ${fields.length} fields available for suggestions.`;
+    hintEl.textContent = `${objectName} · ${info.fields.length} fields available for suggestions.`;
+  }
+  return info.fields;
+}
+
+/** Fields at the cursor: follows subqueries and lookups such as Account.Owner. */
+async function fieldsAtCursor(info) {
+  let objectName = info.object || resolveSoqlObjectName();
+  if (!objectName) return [];
+  if (info.childOf) {
+    const parent = await loadAssistObject(info.childOf);
+    objectName = parent?.children[objectName.toLowerCase()] || objectName;
+  }
+  let fields = (await loadAssistObject(objectName))?.fields || [];
+  for (const step of info.path) {
+    const lookup = fields.find((f) => f.relationshipName?.toLowerCase() === step.toLowerCase());
+    if (!lookup) return [];
+    if (lookup.referenceTo.length !== 1) return POLYMORPHIC_FIELDS;
+    fields = (await loadAssistObject(lookup.referenceTo[0]))?.fields || [];
   }
   return fields;
+}
+
+async function addAllSoqlFields() {
+  const ta = $("#soqlInput");
+  const status = $("#soqlQueryStatus");
+  hideSoqlSuggest();
+  try {
+    const objectName = resolveSoqlObjectName();
+    if (!objectName) throw new Error("Choose an object first, or write SELECT Id FROM and the object name.");
+    const before = ta.value;
+    const info = await loadAssistObject(objectName);
+    if (!info) throw new Error(`${objectName} is not an object in this org.`);
+    if (ta.value !== before) return;
+    const next = insertAllFields(before, info.fields, objectName);
+    if (!next) throw new Error("Write SELECT Id FROM and the object name first, then add all fields.");
+    ta.value = next.text;
+    state.soqlAssist.suppressSuggest = true;
+    ta.focus();
+    setQueryStatus(
+      status,
+      next.text.length > 12000
+        ? `Added ${next.added} fields. This query is very long, so Salesforce may refuse it. Remove some fields if it does.`
+        : `Added ${next.added} fields.`,
+      "ok"
+    );
+  } catch (e) {
+    setQueryStatus(status, e.message, "error");
+  }
 }
 
 function seedSoqlFromObject(objectName) {
@@ -5486,55 +5672,43 @@ function seedSoqlFromObject(objectName) {
   ta.setSelectionRange(cursor, cursor);
 }
 
-function refreshSoqlSuggestions() {
+async function refreshSoqlSuggestions() {
   const ta = $("#soqlInput");
   const box = $("#soqlSuggest");
   if (!ta || !box) return;
+  const seq = ++state.soqlAssist.refreshSeq;
   if (state.soqlAssist.suppressSuggest) {
     hideSoqlSuggest();
     return;
   }
-  const tokenInfo = getTokenAtCursor(ta.value, ta.selectionStart);
-  state.soqlAssist.token = tokenInfo;
-
-  if (!tokenInfo.context) {
-    hideSoqlSuggest();
-    return;
-  }
-
+  const text = ta.value;
+  const info = getTokenAtCursor(text, ta.selectionStart);
   let items = [];
-  if (tokenInfo.context === "select") {
-    const objectName = resolveSoqlObjectName();
-    const fields = objectName ? state.soqlAssist.fieldsByKey[fieldCacheKey(objectName)] : null;
-    if (!fields?.length) {
-      hideSoqlSuggest();
-      return;
+  if (info.context === "from") {
+    items = filterApiNames(state.soqlAssist.objectNames, info.token, 40);
+  } else if (info.context) {
+    let fields = [];
+    try {
+      fields = await fieldsAtCursor(info);
+    } catch {
+      /* the hint above the editor says why */
     }
-    items = filterApiNames(fields, tokenInfo.token, 40);
-  } else if (tokenInfo.context === "from") {
-    items = filterApiNames(
-      state.soqlAssist.objectNames.map((name) => ({ name, label: "", type: "" })),
-      tokenInfo.token,
-      40
-    );
-    // Exact object already chosen — close list
-    if (
-      tokenInfo.token &&
-      state.soqlAssist.objectNames.some((n) => n.toLowerCase() === tokenInfo.token.toLowerCase()) &&
-      items.length === 1 &&
-      items[0].name.toLowerCase() === tokenInfo.token.toLowerCase()
-    ) {
-      hideSoqlSuggest();
-      return;
-    }
+    // Something else was typed or picked while the fields were loading.
+    if (seq !== state.soqlAssist.refreshSeq || ta.value !== text || state.soqlAssist.suppressSuggest) return;
+    items =
+      info.context === "value"
+        ? valueChoices(fields.find((f) => f.name.toLowerCase() === info.field.toLowerCase()), info)
+        : filterApiNames(fieldChoices(fields, info.context), info.token, 40);
   }
-
-  state.soqlAssist.suggestions = items;
-  state.soqlAssist.activeIndex = 0;
+  // Nothing left to complete once the whole name is typed.
+  if (items.length === 1 && items[0].name.toLowerCase() === info.token.toLowerCase()) items = [];
   if (!items.length) {
     hideSoqlSuggest();
     return;
   }
+  state.soqlAssist.token = info;
+  state.soqlAssist.suggestions = items;
+  state.soqlAssist.activeIndex = 0;
   renderSoqlSuggest();
 }
 
@@ -5561,6 +5735,7 @@ function renderSoqlSuggest() {
     box.appendChild(btn);
   });
   box.classList.remove("hidden");
+  box.querySelector(".active")?.scrollIntoView({ block: "nearest" });
 }
 
 function hideSoqlSuggest() {
@@ -5600,13 +5775,20 @@ function applySoqlSuggestion(index) {
   const item = state.soqlAssist.suggestions[index];
   const tokenInfo = state.soqlAssist.token;
   if (!ta || !item || !tokenInfo) return;
-  const appendComma = tokenInfo.context === "select";
+  const isLookup = item.name.endsWith(".");
+  const appendComma = tokenInfo.context === "select" && !tokenInfo.inFunction && !isLookup;
   const { text, cursor } = applySuggestion(ta.value, tokenInfo.start, tokenInfo.end, item.name, {
     appendComma
   });
   ta.value = text;
   ta.focus();
   ta.setSelectionRange(cursor, cursor);
+
+  if (isLookup) {
+    // Owner. was picked: go straight on to the owner's fields.
+    refreshSoqlSuggestions();
+    return;
+  }
 
   // Close and stay closed until the user types again (do not auto-reopen).
   state.soqlAssist.suppressSuggest = true;

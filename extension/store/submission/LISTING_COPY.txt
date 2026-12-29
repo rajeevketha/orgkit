@@ -1,6 +1,6 @@
 ================================================================================
 Chrome Web Store — OrgKit listing copy (paste into Developer Dashboard)
-Version covered: 1.13.0
+Version covered: 1.14.0
 ================================================================================
 
 LANGUAGE
@@ -64,7 +64,7 @@ OrgKit lets Salesforce developers query data, read schema, compare two orgs or f
 WHAT’S NEW IN THIS VERSION  (Chrome Web Store dashboard — “What’s new”)
 ================================================================================
 
-Dark theme and a new K mark. Same four tools: Query, Schema, Compare, Apex. Chrome updates this in place — you do not install a second copy.
+Query suggests fields, lookups and picklist values in WHERE, ORDER BY and GROUP BY, and you can search and sort the results. Also new: CSV import and a REST explorer. Chrome updates this in place — you do not install a second copy.
 
 ================================================================================
 PUBLIC URLS (Chrome Web Store — OrgKit)

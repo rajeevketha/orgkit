@@ -907,6 +907,25 @@ button.linkish:hover,
   font-size: 11.5px;
   font-weight: 600;
 }
+.query-search {
+  display: flex;
+  gap: 6px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+  flex: 0 0 auto;
+}
+.query-search .select { max-width: 40%; }
+.query-sort {
+  all: unset;
+  cursor: pointer;
+}
+.query-sort:hover { text-decoration: underline; }
+.query-sort:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.query-table mark {
+  background: #ffd84d;
+  color: #1a1a1a;
+  border-radius: 2px;
+}
 .query-table-wrap {
   flex: 1 1 auto;
   min-height: 160px;

@@ -1,11 +1,11 @@
-# OrgKit — Chrome Web Store submit checklist (v1.13.0)
+# OrgKit — Chrome Web Store submit checklist (v1.14.0)
 
 Upload graphics from `screenshots/` and `promo/` in this folder. Do **not** upload anything in `screenshots/archive-do-not-upload/` (old light theme / old logo).
 
 ## 1. Upload package (required)
 
-- [ ] Upload **`OrgKit-store.zip`** (or `OrgKit-1.13.0-store.zip`) — manifest at zip root
-- [ ] Confirm version **1.13.0**
+- [ ] Upload **`OrgKit-store.zip`** (or `OrgKit-1.14.0-store.zip`) — manifest at zip root
+- [ ] Confirm version **1.14.0**
 - [ ] Confirm permissions: **cookies** + **storage** + **tabs** (+ Salesforce hosts; OpenAI optional)
 - [ ] Confirm UI entry is `app/index.html`
 - [ ] Dark OrgFlow theme + abstract K icon (`icons/orgkit-128.png`)

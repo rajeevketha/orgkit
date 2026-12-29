@@ -4,16 +4,16 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>OrgKit</title>
-  <link rel="icon" type="image/png" sizes="32x32" href="../icons/orgkit-32.png?v=1.13.0" />
-  <link rel="icon" type="image/png" sizes="48x48" href="../icons/orgkit-48.png?v=1.13.0" />
-  <link rel="shortcut icon" href="../icons/orgkit-32.png?v=1.13.0" />
+  <link rel="icon" type="image/png" sizes="32x32" href="../icons/orgkit-32.png?v=1.14.0" />
+  <link rel="icon" type="image/png" sizes="48x48" href="../icons/orgkit-48.png?v=1.14.0" />
+  <link rel="shortcut icon" href="../icons/orgkit-32.png?v=1.14.0" />
   <link rel="stylesheet" href="app.css" />
 </head>
 <body>
   <header class="header">
     <button type="button" class="icon-btn hidden" id="backBtn" title="Home">←</button>
     <button type="button" class="brand brand-home" data-open="home" title="Home">
-      <img class="brand-mark" src="../icons/orgkit-32.png?v=1.13.0" alt="" width="32" height="32" />
+      <img class="brand-mark" src="../icons/orgkit-32.png?v=1.14.0" alt="" width="32" height="32" />
       <span>OrgKit</span>
     </button>
     <nav class="app-nav" aria-label="OrgKit">
@@ -196,6 +196,10 @@
         <button type="button" class="btn" data-export="excel">Export Excel</button>
         <button type="button" class="btn ghost" data-export="csv">CSV</button>
         <button type="button" class="btn ghost" data-export="json">JSON</button>
+      </div>
+      <div class="query-search">
+        <input type="search" class="input grow" data-query-search placeholder="Search these results" aria-label="Search these results" autocomplete="off" />
+        <select class="select" data-query-column aria-label="Column to search"></select>
       </div>
       <div class="query-table-wrap" data-query-table></div>
     </div>
@@ -607,8 +611,9 @@
       />
       <datalist id="soqlObjectList"></datalist>
       <button type="button" class="btn" id="soqlLoadFields" title="Load fields for autocomplete">Load fields</button>
+      <button type="button" class="btn" id="soqlAllFields" title="Add every field to the SELECT list (Ctrl+Space in the editor)">Add all fields</button>
     </div>
-    <p class="hint" id="soqlAssistHint">Field suggestions appear as you type. Standard mode includes custom objects (__c) and custom metadata (__mdt). Use Tooling for metadata entities.</p>
+    <p class="hint" id="soqlAssistHint">Fields, lookups and picklist values are suggested as you type, in every part of the query. Ctrl+Enter (or ⌘+Enter) runs it. Standard mode includes custom objects (__c) and custom metadata (__mdt). Use Tooling for metadata entities.</p>
     <label class="label" for="soqlInput">SOQL</label>
     <div class="soql-editor">
       <textarea id="soqlInput" class="textarea" rows="5" placeholder="SELECT Id, Name FROM MyObject__c LIMIT 10" spellcheck="false"></textarea>
@@ -631,6 +636,10 @@
         <button type="button" class="btn" data-export="excel">Export Excel</button>
         <button type="button" class="btn ghost" data-export="csv">CSV</button>
         <button type="button" class="btn ghost" data-export="json">JSON</button>
+      </div>
+      <div class="query-search">
+        <input type="search" class="input grow" data-query-search placeholder="Search these results" aria-label="Search these results" autocomplete="off" />
+        <select class="select" data-query-column aria-label="Column to search"></select>
       </div>
       <div class="query-table-wrap" data-query-table></div>
     </div>

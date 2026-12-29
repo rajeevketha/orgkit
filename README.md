@@ -4,11 +4,11 @@ Chrome extension for Salesforce developers. Work in the org **already open in Ch
 
 ## Version
 
-**1.13.0**
+**1.14.0**
 
 ## Daily work
 
-- **Query** — plain English → SOQL, or the SOQL runner
+- **Query** — plain English → SOQL, or the SOQL runner: suggests fields, lookups and picklist values in every clause, and searches and sorts the results
 - **Schema** — relationship map + field describe
 - **Compare** — UAT vs Prod inventories, live flow versions, or any two flow versions (same org or two orgs)
 - **Apex** — anonymous Apex + debug output

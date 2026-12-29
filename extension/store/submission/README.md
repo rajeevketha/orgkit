@@ -1,10 +1,10 @@
-# OrgKit Chrome Web Store submission pack (v1.13.0)
+# OrgKit Chrome Web Store submission pack (v1.14.0)
 
 | Item | File |
 |---|---|
 | **Upload zip (default)** | `../releases/OrgKit-store.zip` |
-| Versioned upload zip | `../releases/OrgKit-1.13.0-store.zip` |
-| Full listing bundle | `../releases/OrgKit-CWS-listing-1.13.0.zip` |
+| Versioned upload zip | `../releases/OrgKit-1.14.0-store.zip` |
+| Full listing bundle | `../releases/OrgKit-CWS-listing-1.14.0.zip` |
 | Checklist | `SUBMIT_CHECKLIST.md` |
 | Listing copy | `LISTING_COPY.txt` |
 | Permission justifications | `PERMISSION_JUSTIFICATIONS.txt` |
@@ -25,7 +25,7 @@ Start with `SUBMIT_CHECKLIST.md`.
 
 ## Important
 
-- Upload **`OrgKit-store.zip`** (or `OrgKit-1.13.0-store.zip`) only — `manifest.json` at the **root** of the zip.
+- Upload **`OrgKit-store.zip`** (or `OrgKit-1.14.0-store.zip`) only — `manifest.json` at the **root** of the zip.
 - Do **not** upload the whole repo or a zip that contains a nested `extension/` folder.
 - Privacy policy must be a **public HTTPS** URL that opens in Incognito.
 - Public listing must say **OrgKit** — use URLs from `STORE_LISTING_URLS.txt`.
