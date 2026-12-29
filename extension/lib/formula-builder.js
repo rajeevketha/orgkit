@@ -59,11 +59,13 @@ function ruleBasedFormula(text) {
     };
   }
 
-  if (/priority|high.*case|escalate/.test(lower)) {
+  const checks = caseChecks(lower);
+  if (checks.length) {
+    const join = /\bor\b/.test(lower) ? "OR" : "AND";
     return {
-      formula: `IF(OR(ISPICKVAL(Priority, "High"), ISPICKVAL(Status, "Escalated")), true, false)`,
+      formula: checks.length === 1 ? checks[0] : `${join}(${checks.join(", ")})`,
       source: "rules",
-      notes,
+      notes: [...notes, "Built from the priority and status in your request only. Check that the values match your picklists."],
       helpers: FORMULA_HELPERS
     };
   }
@@ -95,6 +97,23 @@ function ruleBasedFormula(text) {
     ],
     helpers: FORMULA_HELPERS
   };
+}
+
+/** Priority and status conditions that the request really mentions. */
+function caseChecks(lower) {
+  const checks = [];
+  const title = (s) => s.trim().replace(/\b[a-z]/g, (c) => c.toUpperCase());
+  const priority = lower.match(/\b(high|medium|low)[\s-]+priority\b|\bpriority\s+(?:is\s+|=\s*|equals\s+)?["']?(high|medium|low)\b/);
+  if (priority) checks.push(`ISPICKVAL(Priority, "${title(priority[1] || priority[2])}")`);
+  const status = lower.match(/\bstatus\s+(?:is|=|equals)\s+(not\s+)?["']?([a-z][a-z ]*?)["']?(?=\s+(?:and|or|then|show|return)\b|[,.;]|\s*$)/);
+  if (status) {
+    const onCase = /\bcases?\b/.test(lower);
+    let check = `ISPICKVAL(Status, "${title(status[2])}")`;
+    if (onCase && status[2] === "open") check = "NOT(IsClosed)";
+    if (onCase && status[2] === "closed") check = "IsClosed";
+    checks.push(status[1] ? `NOT(${check})` : check);
+  } else if (/\bescalated?\b/.test(lower)) checks.push(`ISPICKVAL(Status, "Escalated")`);
+  return checks;
 }
 
 export const FORMULA_HELPERS = [

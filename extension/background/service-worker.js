@@ -212,8 +212,7 @@ async function resolveTabFromPreference(preferredOrgKey, preferredTabUrl) {
         org.apiBase === key ||
         org.hostname === key ||
         org.myDomain === key ||
-        sameOrgAffinity(org.hostname || t.url, key) ||
-        String(t.url).includes(key)
+        sameOrgAffinity(org.hostname || t.url, key)
       ) {
         return t;
       }
@@ -529,24 +528,31 @@ const SESSION_CACHE_TTL_MS = 45_000;
 /** @type {Map<string, { at: number, result: object }>} */
 const sessionCache = new Map();
 
-function sessionCacheKey(org, strict) {
-  return `${strict ? "s" : "n"}|${org?.hostname || ""}|${org?.apiBase || ""}`;
+function sessionCacheKey(org) {
+  return `${org?.hostname || ""}|${org?.apiBase || ""}`;
 }
 
-function rememberSession(org, strict, result) {
-  if (!org || !result?.sid) return;
-  sessionCache.set(sessionCacheKey(org, strict), { at: Date.now(), result });
+function rememberSession(org, result) {
+  // Without userInfo Salesforce has not confirmed the session, so ask again next time.
+  if (!org || !result?.sid || !result.userInfo) return;
+  sessionCache.set(sessionCacheKey(org), { at: Date.now(), result });
 }
 
-async function getSessionForOrg(org, { strict = false } = {}) {
+// Signing in or out anywhere makes the remembered sessions doubtful.
+chrome.cookies.onChanged.addListener(({ cookie }) => {
+  if (cookie.name === "sid") sessionCache.clear();
+});
+
+/** The session of this org, or none. Never another org's: OrgKit must run where its banner says. */
+async function getSessionForOrg(org) {
   if (!org) throw new Error("Missing org");
-  const key = sessionCacheKey(org, strict);
+  const key = sessionCacheKey(org);
   const hit = sessionCache.get(key);
   if (hit && Date.now() - hit.at < SESSION_CACHE_TTL_MS) {
     return hit.result;
   }
-  const result = await getSessionForOrgUncached(org, { strict });
-  rememberSession(org, strict, result);
+  const result = await getSessionForOrgUncached(org);
+  rememberSession(org, result);
   return result;
 }
 
@@ -563,7 +569,7 @@ async function probeUserInfo(apiBase, sid) {
   }
 }
 
-async function getSessionForOrgUncached(org, { strict = false } = {}) {
+async function getSessionForOrgUncached(org) {
   // Prefer my.salesforce.com / pod salesforce.com sid for REST/Tooling.
   // Lightning/setup sids are host-scoped — they fail against a rewritten
   // *.my.salesforce.com apiBase ("Session expired or invalid"). That failure
@@ -612,12 +618,6 @@ async function getSessionForOrgUncached(org, { strict = false } = {}) {
       const affinityMatches = ranked.filter((c) => sameOrgAffinity(org.hostname, c.domain));
       for (const match of affinityMatches) {
         if (match?.value) pushCandidate(String(match.domain || "").replace(/^\./, ""), match.value);
-      }
-      // Non-strict single-org UX: if affinity found nothing, allow top Salesforce sids.
-      if (!candidates.length && !strict) {
-        for (const match of ranked.slice(0, 3)) {
-          if (match?.value) pushCandidate(String(match.domain || "").replace(/^\./, ""), match.value);
-        }
       }
     } catch {
       /* ignore cookie enumeration failures */
@@ -1556,7 +1556,7 @@ async function getOrgSessionStrict(tabUrl) {
     throw new Error("Not a Salesforce tab");
   }
   const org = parseOrgFromUrl(tabUrl);
-  const session = await getSessionForOrg(org, { strict: true });
+  const session = await getSessionForOrg(org);
   return { org, session };
 }
 
@@ -1606,7 +1606,7 @@ async function listSalesforceSidCookies() {
 
 async function requireSession(tabUrl) {
   const { org, session } = await getOrgSession(tabUrl);
-  if (!session?.sid) throw new Error("No Salesforce session cookie found. Open a logged-in Salesforce tab.");
+  if (!session?.sid) throw new Error(`You're not signed in to ${org.hostname}. Sign in to it in Chrome, or pick another org under Active session.`);
   return { org, session };
 }
 

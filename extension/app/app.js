@@ -25,6 +25,7 @@ import {
   importableFields,
   externalIdFields,
   autoMap,
+  defaultUpsertKey,
   buildImport,
   toBatches,
   describeSaveErrors,
@@ -2029,6 +2030,11 @@ async function onFetchAnonDebug() {
   }
 }
 
+function sessionText(session) {
+  if (session?.sid && session.userInfo) return "Session: connected";
+  return session?.sid ? "Session: expired or not confirmed. Sign in to this org again." : "Not signed in to this org";
+}
+
 function setOrgBanner(org, session) {
   const banner = $("#orgBanner");
   const pill = $("#envPill");
@@ -2057,7 +2063,7 @@ function setOrgBanner(org, session) {
     Array.isArray(state.availableOrgs) && state.availableOrgs.length > 1
       ? ` · ${state.availableOrgs.length} sessions — use Active session to switch`
       : "";
-  meta.textContent = [user, orgId ? `Org: ${orgId}` : "", session?.sid ? "Session: connected" : "Session: navigation only"]
+  meta.textContent = [user, orgId ? `Org: ${orgId}` : "", sessionText(session)]
     .filter(Boolean)
     .join(" · ") + multi;
 }
@@ -2089,6 +2095,7 @@ async function onGenSoql() {
     let sobjects = await loadNlSObjects(apiMode);
     const result = await generateSoql($("#nlInput").value, { sobjects, apiMode });
     state.lastGenSoql = result.soql;
+    state.lastGenIgnored = result.ignored || "";
     state.lastGenApiMode = result.apiMode || apiMode;
     setStatusMessage(
       out,
@@ -2097,7 +2104,11 @@ async function onGenSoql() {
         .join("\n")}`,
       "ok"
     );
-    setQueryStatus(status, "SOQL ready — click Run to execute against your org session.", "ok");
+    if (result.ignored) {
+      setQueryStatus(status, `Check this query before you run it. It leaves out: ${result.ignored}.`, "error");
+    } else {
+      setQueryStatus(status, "SOQL ready — click Run to execute against your org session.", "ok");
+    }
   } catch (e) {
     setStatusMessage(out, e.message, "error");
     setQueryStatus(status, e.message, "error");
@@ -2152,6 +2163,7 @@ async function onRunGenSoql() {
     });
     if (!res.ok) throw new Error(res.error);
     renderQueryResult(panel, status, "nl", res.result, state.lastGenSoql, { tooling });
+    if (state.lastGenIgnored) setQueryStatus(status, `These rows ignore part of your request: ${state.lastGenIgnored}.`, "error");
   } catch (e) {
     clearQueryResult(panel, status, "nl", e.message, "error");
   }
@@ -5365,11 +5377,8 @@ async function openQuickLink(item) {
       : state.org.origin.replace(".my.salesforce.com", ".lightning.force.com");
     url = `${lightningHost}${item.path}`;
   }
-  if (item.newTab) await chrome.tabs.create({ url });
-  else if (state.tab?.id) {
-    await chrome.tabs.update(state.tab.id, { url });
-    window.close();
-  } else await chrome.tabs.create({ url });
+  // Always a new tab: the Salesforce tab may hold unsaved work.
+  await chrome.tabs.create({ url });
 }
 
 async function runSoqlManual() {
@@ -6019,9 +6028,12 @@ async function readImport() {
 
     const keys = externalIdFields(res.result).filter((f) => fields.some((x) => x.name === f.name));
     if (operation === "upsert" && !keys.length) throw new Error(`${res.result.name} has no external ID field you can write to, so it can't be upserted.`);
-    $("#importExternal").replaceChildren(...keys.map((f) => new Option(`${f.label} (${f.name})`, f.name)));
-    const matchedKey = keys.find((f) => mapping.includes(f.name));
-    if (matchedKey) $("#importExternal").value = matchedKey.name;
+    keys.sort((a, b) => Number(Boolean(b.externalId)) - Number(Boolean(a.externalId)));
+    $("#importExternal").replaceChildren(
+      new Option("Choose the field that identifies each record", ""),
+      ...keys.map((f) => new Option(`${f.label} (${f.name})${f.externalId ? "" : " · not an external ID"}`, f.name))
+    );
+    $("#importExternal").value = defaultUpsertKey(keys, mapping);
     $("#importExternalWrap").classList.toggle("hidden", operation !== "upsert");
     $("#importBlanksWrap").classList.toggle("hidden", operation === "insert");
     $("#importBlanks").checked = false;
@@ -6077,7 +6089,7 @@ async function runImport() {
     return;
   }
   const skipped = plan.problems.length ? `\n${plan.problems.length} row(s) with problems will be skipped.` : "";
-  if (!confirmInOrg(job.org, `${job.operation[0].toUpperCase()}${job.operation.slice(1)} ${plan.records.length} ${job.sobject} record(s)?${skipped}\nThis cannot be undone from OrgKit.`)) {
+  if (!confirmInOrg(job.org, `${job.operation[0].toUpperCase()}${job.operation.slice(1)} ${plan.records.length} ${job.sobject} record(s)${externalId ? `, matched on ${externalId}` : ""}?${skipped}\nThis cannot be undone from OrgKit.`)) {
     setQueryStatus(status, "Canceled. Nothing was sent.");
     return;
   }

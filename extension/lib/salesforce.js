@@ -300,8 +300,7 @@ export function builtInApiVersions() {
 
 /** Versions the org says it supports, newest first. Falls back to the built-in list. */
 export function apiVersionsFromOrg(rows) {
-  const versions = (Array.isArray(rows) ? rows : [])
-    .map((r) => String(r?.version || ""))
+  const versions = [...new Set((Array.isArray(rows) ? rows : []).map((r) => String(r?.version || "")))]
     .filter((v) => /^\d+\.0$/.test(v) && Number(v) >= OLDEST_API_VERSION)
     .sort((a, b) => Number(b) - Number(a));
   return versions.length ? versions : builtInApiVersions();

@@ -211,7 +211,12 @@ export function valueChoices(field, info) {
   else if (field.type === "date" || field.type === "datetime") {
     items = DATE_LITERALS.map((name) => ({ name, label: "", type: "", match: name.toLowerCase() }));
   }
-  return items.filter((i) => i.match.includes(q)).slice(0, 60);
+  // "Tech" means Technology before Biotechnology.
+  const rank = (i) => (i.match.startsWith(q) ? 0 : 1);
+  return items
+    .filter((i) => i.match.includes(q))
+    .sort((a, b) => rank(a) - rank(b))
+    .slice(0, 60);
 }
 
 /** Adds every field that is not in the outer SELECT list yet. */

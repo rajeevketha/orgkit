@@ -71,6 +71,14 @@ export function externalIdFields(describe) {
   return (describe?.fields || []).filter((f) => f.name !== "Id" && (f.externalId || f.idLookup));
 }
 
+/**
+ * The upsert key to preselect: an external ID field the file has a column for.
+ * Never Name or another lookup field, because a wrong key creates duplicates.
+ */
+export function defaultUpsertKey(keys, mapping) {
+  return keys.find((f) => f.externalId && mapping.includes(f.name))?.name || "";
+}
+
 const tidy = (value) => String(value || "").trim().toLowerCase();
 
 /** One entry per column: the field API name, or "" to skip it. API names win over labels. */
